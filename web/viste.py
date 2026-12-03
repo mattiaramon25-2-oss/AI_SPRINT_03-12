@@ -212,6 +212,10 @@ def proposta(p: Proposta) -> dict:
             mod.scadenze.get(t.id, t.scadenza)) else "",
         "scadenza": formati.a_video(mod.scadenze.get(t.id, t.scadenza)),
         "assegnatario_id": mod.riassegnati.get(t.id, ""),
+        "responsabile": nome(rubrica, mod.riassegnati.get(t.id, "")),
+        "reparto": reparto(rubrica, mod.riassegnati.get(t.id, "")),
+        # scelto a mano al passo ②: la persona deve ancora confermare (lo decide il server)
+        "da_confermare": bool(nome(rubrica, mod.riassegnati.get(t.id, ""))),
     } for t in salvati
         if t.stato != "completato" and archivio.persona(rubrica, t.assegnatario_id) is None]
 

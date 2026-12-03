@@ -872,10 +872,13 @@
     if (senza.length) {
       const sez = foglio("Compiti già aperti senza responsabile", "assegna persona e data");
       senza.forEach(function (c) {
-        sez.appendChild(riga(el("span", { classe: "manca" }, "! Da assegnare"),
+        const etichetta = c.responsabile
+          ? el("span", null, c.responsabile, c.da_confermare ? el("span", { classe: "segno ambra", style: "margin-left:.4rem" }, "Da confermare") : null)
+          : el("span", { classe: "manca" }, "! Da assegnare");
+        sez.appendChild(riga(etichetta,
           el("div", { classe: "campo" },
             el("span", { style: "flex:1 1 16rem" }, c.titolo),
-            sceltaPersona("s-resp-" + c.id, "", "Responsabile di: " + c.titolo, function (pid) {
+            sceltaPersona("s-resp-" + c.id, c.assegnatario_id || "", "Responsabile di: " + c.titolo, function (pid) {
               if (pid) correggi({ azione: "riassegna", id: c.id, persona_id: pid });
             }, "Scegli la persona"),
             sceltaData("s-scad-" + c.id, c.scadenza_iso, "Scadenza di: " + c.titolo, function (d) {

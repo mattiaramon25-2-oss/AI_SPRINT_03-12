@@ -563,3 +563,19 @@ def test_statici_senza_uscire_dalla_cartella(web):
         r.read()
         conn.close()
         assert r.status == 404, percorso
+
+
+def test_compito_aperto_assegnato_mostra_la_persona_scelta(dati):
+    """Dopo «riassegna» la riga dei compiti già aperti senza responsabile mostra chi è stato scelto."""
+    from agenti import archivio
+    from agenti.stato import Modifiche, Proposta, Task
+    from web import viste
+    archivio.salva_task([Task(id="T001", titolo="Catalogo nuovo", critico=True)])
+    p = Proposta(id_riunione="R20261210", data="2026-12-10",
+                 modifiche=Modifiche(riassegnati={"T001": "P05"}))
+    riga = viste.proposta(p)["aperti_senza_responsabile"][0]
+    assert riga["assegnatario_id"] == "P05"
+    assert riga["responsabile"] == "Stefano Greco"
+    assert riga["da_confermare"] is True
+    vuota = viste.proposta(Proposta(id_riunione="R20261210", data="2026-12-10"))["aperti_senza_responsabile"][0]
+    assert vuota["responsabile"] == "" and vuota["da_confermare"] is False
