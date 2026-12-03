@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+for _flusso in (sys.stdout, sys.stderr):  # console di Windows: niente crash sui caratteri speciali
+    _flusso.reconfigure(errors="replace")
 
 from agenti import config, pipeline  # noqa: E402
 
