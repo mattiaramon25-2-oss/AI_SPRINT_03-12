@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Dalla riunione al piano</title>
+  <link rel="stylesheet" href="/static/stile.css">
+</head>
+<body>
+  <a class="salta" href="#contenuto">Vai al contenuto</a>
+  <header class="testata">
+    <div class="protocollo">
+      <span>Dalla riunione al piano · verbale e piano dell'evento</span>
+      <span id="servizi" class="servizi" aria-live="polite"></span>
+    </div>
+    <div class="evento" id="evento">Caricamento…</div>
+    <nav class="menu" aria-label="Menu principale">
+      <ul>
+        <li><a href="#/panoramica" data-rotta="panoramica">Panoramica</a></li>
+        <li><a href="#/nuova" data-rotta="nuova">Nuova riunione</a></li>
+        <li><a href="#/riunioni" data-rotta="riunioni">Riunioni</a></li>
+        <li><a href="#/rubrica" data-rotta="rubrica">Rubrica</a></li>
+      </ul>
+    </nav>
+  </header>
+  <main id="contenuto" tabindex="-1">
+    <div id="messaggi" class="messaggi"></div>
+    <div id="pagina"></div>
+  </main>
+  <noscript><p class="foglio">Per usare il programma serve JavaScript attivo nel browser.</p></noscript>
+  <script src="/static/app.js"></script>
+</body>
+</html>

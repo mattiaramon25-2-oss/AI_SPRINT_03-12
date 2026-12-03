@@ -1,0 +1,22 @@
+# Segreti: la chiave sta solo nel .env, che non si pubblica
+.env
+.env.*
+!.env.example
+
+# Ambiente e modelli scaricati (grandi)
+.venv/
+models/
+
+# File generati
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# Dati di lavoro dell'app (si creano usando l'app)
+outbox/
+data/riunioni/
+data/demo_cache/
+data/task.csv
+data/rischi.csv
+data/calendario.csv
+data/inviti.csv

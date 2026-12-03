@@ -1,0 +1,9 @@
+# Versioni provate insieme (Python 3.13, Windows 11)
+anthropic==2.16.0          # modello cloud (LLM=anthropic)
+openai==3.59.0             # modello cloud (LLM=openai)
+faster-whisper==1.2.1      # trascrizione locale
+av==15.1.0                 # obbligatorio sotto la 16
+pydantic==2.14.4
+python-dotenv==1.2.4
+# prove
+pytest==9.2.0

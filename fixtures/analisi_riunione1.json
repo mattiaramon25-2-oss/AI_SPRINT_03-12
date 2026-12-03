@@ -1,0 +1,85 @@
+{
+  "task": [
+    {
+      "titolo": "Inviare email di invito ai clienti VIP",
+      "descrizione": "Preparare la lista dei clienti VIP e inviare l'email di invito alla fiera",
+      "assegnatario_id": "P02",
+      "scadenza": "2026-12-05",
+      "tipo": "email",
+      "citazione": "invio l'email di invito entro il 5 dicembre"
+    },
+    {
+      "titolo": "Trovare un fornitore alternativo",
+      "descrizione": "Trovare un fornitore alternativo per i campioni dei prodotti",
+      "assegnatario_id": "P03",
+      "scadenza": "2026-11-27",
+      "tipo": "attivita",
+      "citazione": "trova un fornitore alternativo"
+    },
+    {
+      "titolo": "Prenotare l'hotel per il team",
+      "descrizione": "Prenotare l'hotel per il team durante la fiera",
+      "assegnatario_id": "P01",
+      "scadenza": "2026-12-02",
+      "tipo": "attivita",
+      "citazione": "Io prenoto l'hotel per il team entro il 2 dicembre"
+    }
+  ],
+  "rischi": [
+    {
+      "descrizione": "Campioni in ritardo: arrivo il 14 dicembre invece del primo",
+      "impatto": "alto",
+      "citazione": "i campioni arrivano il 14 dicembre invece del primo"
+    }
+  ],
+  "decisioni": [
+    {
+      "testo": "Cercare un fornitore alternativo per i campioni",
+      "citazione": "trova un fornitore alternativo"
+    }
+  ],
+  "domande_aperte": [
+    {
+      "domanda": "Chi prepara il video di presentazione?",
+      "responsabile_id": null,
+      "citazione": "chi prepara il video di presentazione?"
+    }
+  ],
+  "interlocutori": [
+    {
+      "segmento": 1,
+      "persona_id": "P01",
+      "motivo": "si presenta"
+    },
+    {
+      "segmento": 2,
+      "persona_id": "P02",
+      "motivo": "si presenta"
+    },
+    {
+      "segmento": 3,
+      "persona_id": "P01",
+      "motivo": "conduce"
+    },
+    {
+      "segmento": 4,
+      "persona_id": "P03",
+      "motivo": "si presenta"
+    },
+    {
+      "segmento": 5,
+      "persona_id": "P01",
+      "motivo": "assegna i compiti"
+    },
+    {
+      "segmento": 6,
+      "persona_id": "P02",
+      "motivo": "tema marketing"
+    },
+    {
+      "segmento": 7,
+      "persona_id": "P01",
+      "motivo": "chiude"
+    }
+  ]
+}

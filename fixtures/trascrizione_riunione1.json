@@ -1,0 +1,48 @@
+{
+  "segmenti": [
+    {
+      "n": 1,
+      "inizio": 0.0,
+      "fine": 11.7,
+      "testo": "Buongiorno, sono Luca, responsabile del progetto. Facciamo il punto sulla fiera di Milano del 15 dicembre. Giulia, a che punto sei con gli inviti?"
+    },
+    {
+      "n": 2,
+      "inizio": 11.7,
+      "fine": 21.1,
+      "testo": "Ciao Luca, sono Giulia del marketing. Preparo la lista dei clienti VIP e invio l'email di invito entro il 5 dicembre."
+    },
+    {
+      "n": 3,
+      "inizio": 21.1,
+      "fine": 24.4,
+      "testo": "Perfetto. Marco, i campioni dei prodotti?"
+    },
+    {
+      "n": 4,
+      "inizio": 24.4,
+      "fine": 34.4,
+      "testo": "Sono Marco, della logistica. Brutta notizia: il fornitore è in ritardo, i campioni arrivano il 14 dicembre invece del primo."
+    },
+    {
+      "n": 5,
+      "inizio": 34.4,
+      "fine": 46.0,
+      "testo": "È troppo vicino alla fiera. Marco, entro venerdì 27 novembre trova un fornitore alternativo. Io prenoto l'hotel per il team entro il 2 dicembre."
+    },
+    {
+      "n": 6,
+      "inizio": 46.0,
+      "fine": 51.9,
+      "testo": "Ultima cosa: chi prepara il video di presentazione? Non l'abbiamo deciso."
+    },
+    {
+      "n": 7,
+      "inizio": 51.9,
+      "fine": 54.8,
+      "testo": "Ne riparliamo la prossima settimana."
+    }
+  ],
+  "testo_completo": "Buongiorno, sono Luca, responsabile del progetto. Facciamo il punto sulla fiera di Milano del 15 dicembre. Giulia, a che punto sei con gli inviti? Ciao Luca, sono Giulia del marketing. Preparo la lista dei clienti VIP e invio l'email di invito entro il 5 dicembre. Perfetto. Marco, i campioni dei prodotti? Sono Marco, della logistica. Brutta notizia: il fornitore è in ritardo, i campioni arrivano il 14 dicembre invece del primo. È troppo vicino alla fiera. Marco, entro venerdì 27 novembre trova un fornitore alternativo. Io prenoto l'hotel per il team entro il 2 dicembre. Ultima cosa: chi prepara il video di presentazione? Non l'abbiamo deciso. Ne riparliamo la prossima settimana.",
+  "durata_s": 54.7
+}
