@@ -549,3 +549,41 @@ def test_trascrizione_senza_segmenti_come_un_segmento():
     assert pulita.task[0].assegnatario_id == "P01"
     chiusa, frasi = v.chiudi_dubbi(pulita, tr, RUBRICA, DATA_RIUNIONE)
     assert frasi == [] and chiusa.interlocutori[0].persona_id == "P01"
+
+
+# ── voci «frase» (una funzione per pipeline e revisione) ───────────────
+def test_voci_frase_nuove_numerate_dopo_le_altre():
+    from agenti.stato import Accantonato
+    altra = Accantonato(id="A1", tipo="task", titolo="Doppione", motivo="già nel piano")
+    nuove = [("Lo stato è buono.", "parla dello stato."), ("Lo stato è buono.", "di nuovo"),
+             ("  ", "vuota"), ("Il gruppo lavora.", "")]
+    voci, righe = v.voci_frase([altra], "Si sono decisi i compiti.", nuove)
+    assert voci[0] == altra
+    frasi = [a for a in voci if a.tipo == "frase"]
+    assert [(a.id, a.titolo) for a in frasi] == [("A2", "Lo stato è buono."), ("A3", "Il gruppo lavora.")]
+    assert all(a.riga == {"frase": a.titolo} and a.decisione == "" for a in frasi)
+    assert frasi[0].motivo == ("Frase della sintesi messa da parte: parla dello stato. "
+                               "Decidi tu se tenerla.")
+    assert "non si ritrova nei dati della riunione" in frasi[1].motivo
+    assert righe == [
+        "Frase della sintesi messa da parte: «Lo stato è buono.» (parla dello stato).",
+        "Frase della sintesi messa da parte: «Il gruppo lavora.» (non si ritrova nei dati della riunione).",
+    ]
+
+
+def test_voci_frase_tengono_id_e_decisioni_delle_voci_di_prima():
+    from agenti.stato import Accantonato
+    tenuta = Accantonato(id="A4", tipo="frase", titolo="Il gruppo lavora.", motivo="x",
+                         riga={"frase": "Il gruppo lavora."}, decisione="tieni")
+    stessa = Accantonato(id="A2", tipo="frase", titolo="Lo stato è buono.", motivo="vecchio",
+                         riga={"frase": "Lo stato è buono."})
+    tolta = Accantonato(id="A3", tipo="frase", titolo="Frase sparita.", motivo="x",
+                        riga={"frase": "Frase sparita."})
+    voci, righe = v.voci_frase([stessa, tolta, tenuta], "Altro.", [("Lo stato è buono.", "stato"),
+                                                                ("Frase nuova.", "data")])
+    assert [(a.id, a.titolo, a.decisione) for a in voci] == [
+        ("A2", "Lo stato è buono.", ""), ("A4", "Il gruppo lavora.", "tieni"), ("A5", "Frase nuova.", "")]
+    assert len(righe) == 2
+    # la sintesi nuova contiene la frase tenuta: la voce non serve più
+    voci, _ = v.voci_frase([tenuta], "Il gruppo lavora.", [])
+    assert voci == []

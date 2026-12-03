@@ -38,7 +38,7 @@ def test_messaggio_al_modello(modello_finto):
     assert len(finto.richieste) == 1
     sistema, utente, schema = finto.richieste[0]
     assert schema is Analisi
-    assert sistema == config.leggi_prompt("analista")
+    assert sistema == llm.leggi_prompt("analista")
     assert "P02" in utente and "Giulia" in utente and "Ferri" in utente and "Marketing" in utente
     assert "esempio.it" not in utente          # solo i dati necessari
     assert "3 dicembre 2026" in utente
@@ -158,10 +158,21 @@ def test_calendario_arriva_all_evento_salvato_lontano(dati, modello_finto):
 
 
 def test_prompt_mantiene_le_tredici_regole():
-    testo = config.leggi_prompt("analista")
+    testo = llm.leggi_prompt("analista")
     for n in range(1, 14):
         assert f"\n{n}. " in testo, n
     assert "non_identificato" in testo
+
+
+def test_prompt_senza_compiti_della_demo():
+    """Nessuna regola scritta per un compito della demo: la regola 13 è generale, senza elenco."""
+    from agenti import formati
+    testo = llm.leggi_prompt("analista")
+    for parola in ("catalogo", "campioni", "hotel", "video", "stand", "materiali", "brochure"):
+        assert not formati.contiene_parola(testo, parola), parola
+    regola_13 = next(r for r in testo.splitlines() if r.startswith("13. "))
+    assert "(" not in regola_13 and "inviti" not in regola_13
+    assert "non può svolgersi" in regola_13 and "indispensabile" in regola_13
 
 
 # ── correzioni dopo la verifica ────────────────────────────────────────
@@ -208,3 +219,9 @@ def test_trascrizione_senza_segmenti_una_sola_chiamata(modello_finto):
     assert [(i.segmento, i.persona_id) for i in analisi.interlocutori] == [(1, "P01")]
     assert analisi.task[0].assegnatario_id == "P01"
     assert da_controllare == []
+
+
+def test_prompt_mancante_errore_leggibile(modello_finto, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "cartella_prompt", lambda: tmp_path / "nessun_prompt")
+    with pytest.raises(llm.LLMErrore, match="analista.md"):
+        analista.analizza(TR, RUBRICA, DATA_RIUNIONE, chiedi=modello_finto(BUONA))

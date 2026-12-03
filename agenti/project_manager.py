@@ -11,9 +11,9 @@ from typing import Callable, Optional
 
 from pydantic import ValidationError
 
-from agenti import config, llm
+from agenti import llm
 from agenti.archivio import persona, prossimo_id
-from agenti.formati import (calendario_giorni, citazione_in_testo, da_iso, da_video, normalizza,
+from agenti.formati import (calendario_giorni, citazione_in_testo, da_iso, da_video, frasi,
                             parole, per_esteso, pulisci_scadenza, somiglianza)
 from agenti.stato import (NON_IDENTIFICATO, Accantonato, AggiornamentiPM, AggiornamentoTask,
                           Analisi, Modifiche, Persona, Rischio, RischioEstratto, RischioRisolto,
@@ -37,6 +37,11 @@ PAROLE_GENERICHE = PAROLE_VUOTE | {
 }
 _CHIUSURA = re.compile(r"^(superat|risolt|trovat|arrivat|confermat)\w*$")
 _SUPERATO = re.compile(r"^(superat|risolt)\w*$")
+# Una di queste parole nella frase basta a non chiudere il rischio da soli (nel dubbio resta aperto).
+NEGAZIONI = {"non", "nessuno", "nessuna", "mai", "niente", "nulla", "neanche", "nemmeno", "neppure",
+             "mica"}
+PAROLE_MIN_STESSA_FRASE = 3   # una frase contenuta in un'altra conta solo se ha almeno 3 parole
+SOGLIA_STESSA_FRASE = 0.9
 
 Chiedi = Callable[..., object]
 
@@ -55,24 +60,49 @@ def _citazione_presente(citazione: str, testo: str) -> bool:
 
 
 def _stessa_frase(a: str, b: str) -> bool:
-    na, nb = normalizza(a), normalizza(b)
-    if not na or not nb:
+    """Le due citazioni sono la stessa frase: uguali (testo normalizzato), quasi uguali, oppure
+    una è un pezzo di parole intere dell'altra lungo almeno PAROLE_MIN_STESSA_FRASE parole.
+    "Ok" non è la stessa frase di "chiamo il trasportatore per i bookshop"."""
+    pa, pb = parole(a), parole(b)
+    if not pa or not pb:
         return False
-    return na == nb or na in nb or nb in na
+    if pa == pb or somiglianza(a, b) >= SOGLIA_STESSA_FRASE:
+        return True
+    corta, lunga = (pa, pb) if len(pa) <= len(pb) else (pb, pa)
+    if len(corta) < PAROLE_MIN_STESSA_FRASE:
+        return False
+    n = len(corta)
+    return any(lunga[i:i + n] == corta for i in range(len(lunga) - n + 1))
 
 
 def _parole_forti(testo: str, escluse: set[str]) -> set[str]:
     return {p for p in parole(testo) if len(p) >= LUNGHEZZA_MIN and p not in escluse}
 
 
-def _dice_chiuso(citazione: str) -> bool:
+def _dice_chiuso(testo: str) -> bool:
     """La frase dice che il problema è superato (superato, risolto, trovato, arrivato,
-    confermato) e la parola di chiusura non è negata da un "non" poco prima."""
-    lista = parole(citazione)
-    for i, p in enumerate(lista):
-        if _CHIUSURA.match(p) and "non" not in lista[max(0, i - 3):i]:
-            return True
-    return False
+    confermato) e non contiene negazioni: "Il fornitore non ci ha ancora confermato" e
+    "Non credo che sia arrivato" non chiudono niente. Nel dubbio il rischio resta aperto."""
+    lista = parole(testo)
+    return not (NEGAZIONI & set(lista)) and any(_CHIUSURA.match(p) for p in lista)
+
+
+def _passaggi(citazione: str, testo: str) -> list[str]:
+    """Le frasi vere della riunione dove si trova la citazione (una, o due di seguito);
+    se non si ritrovano così, tutto il testo."""
+    frasi_testo = frasi(testo)
+    singole = [f for f in frasi_testo if citazione_in_testo(citazione, f)]
+    if singole:
+        return singole
+    coppie = [f"{a} {b}" for a, b in zip(frasi_testo, frasi_testo[1:])
+              if citazione_in_testo(citazione, f"{a} {b}")]
+    return coppie or [testo]
+
+
+def _chiusura_detta(citazione: str, testo: str) -> bool:
+    """Il rischio si chiude solo se lo dicono la citazione E la frase vera della riunione:
+    la tolleranza di 0,8 non deve far passare una citazione a cui il modello ha tolto il "non"."""
+    return _dice_chiuso(citazione) and any(_dice_chiuso(p) for p in _passaggi(citazione, testo))
 
 
 def _dice_superato_senza_non(citazione: str) -> bool:
@@ -140,7 +170,7 @@ def _chiedi_aggiornamenti(task_aperti, rischi_aperti, rubrica, trascrizione, dat
                           chiedi: Optional[Chiedi], avvisi: list[str]) -> AggiornamentiPM:
     funzione = chiedi or llm.chiedi  # risolta al momento della chiamata
     try:
-        risposta = funzione(config.leggi_prompt("project_manager"),
+        risposta = funzione(llm.leggi_prompt("project_manager"),   # file mancante: LLMErrore
                             _messaggio_utente(task_aperti, rischi_aperti, rubrica, trascrizione,
                                               data_riunione),
                             AggiornamentiPM)
@@ -194,7 +224,7 @@ def _filtra_aggiornamenti(risposta: AggiornamentiPM, task_aperti: list[Task],
             avvisi.append(f"Rischio «{descrizioni[r.id]}»: la chiusura proposta non cita una frase "
                           "della riunione, quindi il rischio resta aperto.")
             continue
-        if not _dice_chiuso(r.citazione):
+        if not _chiusura_detta(r.citazione, testo):
             avvisi.append(f"Rischio «{descrizioni[r.id]}»: resta aperto perché la frase citata non "
                           "dice che il problema è superato. Se è risolto, chiudilo a mano.")
             continue
@@ -205,7 +235,8 @@ def _filtra_aggiornamenti(risposta: AggiornamentiPM, task_aperti: list[Task],
 
 # ── task nuovi ──────────────────────────────────────────────────────────
 def _doppione(estratto: TaskEstratto, esistenti: list[Task]) -> Optional[Task]:
-    """Task esistente della stessa persona con titolo simile (≥ 0,7)."""
+    """Task della stessa persona con titolo simile (≥ 0,7). Per i doppioni si passano solo i task
+    aperti; con i completati serve a mettere da parte (mai a far sparire) un lavoro forse da rifare."""
     if estratto.assegnatario_id in ("", NON_IDENTIFICATO):
         return None
     for t in esistenti:
@@ -257,7 +288,7 @@ def _rischio_gia_risolto(estratto: RischioEstratto, risolti: list[RischioRisolto
         chiuso = rischi.get(rr.id)
         if chiuso is None:
             continue
-        if _dice_superato_senza_non(estratto.citazione) or _dice_superato_senza_non(rr.citazione):
+        if _dice_superato_senza_non(estratto.citazione):   # la SUA frase, non quella del chiuso
             return chiuso
         mie = _parole_forti(estratto.descrizione, PAROLE_VUOTE)
         if mie and mie <= set(parole(chiuso.descrizione)):
@@ -288,9 +319,9 @@ def proponi(analisi: Analisi, trascrizione: Optional[Trascrizione], task_esisten
 
     titoli_aperti = {t.id: t.titolo for t in task_aperti}
     descrizioni_aperte = {r.id: r.descrizione for r in rischi_aperti}
-    citazioni_usate = [(a.citazione, f"aggiorna il compito «{titoli_aperti[a.id]}»")
+    citazioni_usate = [(a.citazione, f"aggiorna il compito «{titoli_aperti[a.id]}»", a.id)
                        for a in modifiche.aggiornamenti]
-    citazioni_usate += [(r.citazione, f"chiude il rischio «{descrizioni_aperte[r.id]}»")
+    citazioni_usate += [(r.citazione, f"chiude il rischio «{descrizioni_aperte[r.id]}»", r.id)
                         for r in modifiche.rischi_risolti]
     id_usati = [t.id for t in task_esistenti]
     accantonati: list[Accantonato] = []
@@ -298,31 +329,45 @@ def proponi(analisi: Analisi, trascrizione: Optional[Trascrizione], task_esisten
     def prossimo_accantonato() -> str:
         return f"A{len(accantonati) + 1}"
 
+    def metti_da_parte(estratto: TaskEstratto, motivo: str, esistente: str) -> None:
+        riga = _riga_task(estratto, "", id_riunione, data_riunione)
+        accantonati.append(Accantonato(id=prossimo_accantonato(), tipo="task", titolo=estratto.titolo,
+                                       motivo=motivo, compito_esistente=esistente,
+                                       riga=riga.model_dump()))
+
+    task_completati = [t for t in task_esistenti if not _aperto_t(t)]
+
     # 2. task nuovi, doppioni, compiti doppi
     for estratto in analisi_out.task:
-        uso = next((cosa for c, cosa in citazioni_usate
+        uso = next(((cosa, rif) for c, cosa, rif in citazioni_usate
                     if estratto.citazione and _stessa_frase(estratto.citazione, c)), None)
         if uso is not None:
-            # la frase è già usata per aggiornare un task o chiudere un rischio: lo si dice
-            avvisi.append(f"Compito «{estratto.titolo}» non aggiunto come nuovo: la stessa frase "
-                          f"{uso}. Se è un lavoro diverso, aggiungilo a mano.")
+            # la frase è già usata per aggiornare un task o chiudere un rischio: decide una persona
+            cosa, rif = uso
+            metti_da_parte(estratto, f"La stessa frase {cosa}: forse non è un lavoro nuovo. "
+                                     "Decidi tu se aggiungerlo.", rif)
+            avvisi.append(f"Compito «{estratto.titolo}» messo da parte: la stessa frase {cosa}. "
+                          "Decidi tu se aggiungerlo come lavoro nuovo.")
             continue
-        doppio = _doppione(estratto, task_esistenti)
+        doppio = _doppione(estratto, task_aperti)
         if doppio is not None:
             if doppio.id not in modifiche.task_citati:
                 modifiche.task_citati.append(doppio.id)
             if doppio.da_confermare and doppio.id not in modifiche.confermati:
                 modifiche.confermati.append(doppio.id)
             continue
+        fatto = _doppione(estratto, task_completati)
+        if fatto is not None:
+            # simile a un compito già completato: forse è lo stesso, forse è da rifare
+            metti_da_parte(estratto, f"Somiglia al compito «{fatto.titolo}», già completato: forse "
+                                     "è lo stesso lavoro, forse va rifatto. Decidi tu se aggiungerlo.",
+                           fatto.id)
+            continue
         aperto = _compito_doppio(estratto, task_aperti)
         if aperto is not None:
-            riga = _riga_task(estratto, "", id_riunione, data_riunione)
-            accantonati.append(Accantonato(
-                id=prossimo_accantonato(), tipo="task", titolo=estratto.titolo,
-                motivo=(f"Nessuno l'ha preso in carico e l'argomento è già nel compito aperto "
-                        f"«{aperto.titolo}»: forse è lo stesso lavoro. "
-                        "Decidi tu se aggiungerlo."),
-                compito_esistente=aperto.id, riga=riga.model_dump()))
+            metti_da_parte(estratto, f"Nessuno l'ha preso in carico e l'argomento è già nel compito "
+                                     f"aperto «{aperto.titolo}»: forse è lo stesso lavoro. "
+                                     "Decidi tu se aggiungerlo.", aperto.id)
             continue
         nuovo_id = prossimo_id("T", id_usati)
         id_usati.append(nuovo_id)

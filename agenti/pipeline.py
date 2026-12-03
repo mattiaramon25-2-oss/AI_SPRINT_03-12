@@ -21,7 +21,7 @@ import numpy as np
 from agenti import (analista, archivio, audio, config, contenuti, formati, llm, project_manager,
                     readiness, riassunto, solleciti, validatore)
 from agenti import trascrittore as modulo_trascrittore
-from agenti.stato import Accantonato, Interlocutore, Modifiche, Persona, Proposta, Trascrizione
+from agenti.stato import Interlocutore, Persona, Proposta, Trascrizione
 
 PASSI = (
     "Conversione dell'audio",
@@ -32,11 +32,6 @@ PASSI = (
     "Riassunto",
     "Controllo della sintesi",
 )
-
-# Voci del verbale salvato (data/riunioni/<id>.json) con gli id dei task le cui email sono partite.
-# INTERFACCE.md dice "email_task_inviate"; l'approvazione oggi scrive "email_partite": valgono tutte e due.
-CHIAVE_EMAIL_PARTITE = "email_partite"
-CHIAVI_EMAIL_PARTITE = ("email_task_inviate", CHIAVE_EMAIL_PARTITE)
 
 Ingresso = Union[Trascrizione, np.ndarray, bytes, list, tuple, None]
 
@@ -69,24 +64,6 @@ def nuovo_id_riunione(data_riunione: str, ora: str = "") -> str:
     return candidato
 
 
-def _email_gia_partite() -> set[str]:
-    """Id dei task le cui email sono già partite, letti dai verbali approvati (sola lettura).
-    Un verbale illeggibile si salta: al massimo si prepara una bozza in più, che una persona vede."""
-    partite: set[str] = set()
-    for id_riunione in archivio.elenco_riunioni():
-        try:
-            verbale = archivio.leggi_verbale(id_riunione) or {}
-        except (OSError, ValueError):
-            continue
-        if not isinstance(verbale, dict):
-            continue
-        for chiave in CHIAVI_EMAIL_PARTITE:
-            valori = verbale.get(chiave)
-            if isinstance(valori, list):
-                partite.update(str(v) for v in valori)
-    return partite
-
-
 def _presenti(interlocutori: list[Interlocutore], rubrica: list[Persona],
               confermati: Optional[list[str]] = None) -> list[str]:
     """Persone della rubrica riconosciute dalle parole (non dalla voce), in ordine di comparsa,
@@ -115,16 +92,6 @@ def _segnale(ingresso: Ingresso) -> np.ndarray:
     if config.nodi_finti():
         return np.zeros(0, dtype=np.float32)
     raise PipelineErrore("Carica almeno un file audio della riunione.")
-
-
-def _metti_da_parte(modifiche: Modifiche, da_verificare: list[str], frase: str,
-                    motivo: str) -> None:
-    """Una frase della sintesi non entra: diventa una voce da decidere, con il motivo."""
-    motivo = (motivo or "non si ritrova nei dati della riunione").strip().rstrip(".")
-    modifiche.accantonati.append(Accantonato(
-        id=f"A{len(modifiche.accantonati) + 1}", tipo="frase", titolo=frase,
-        motivo=f"Frase della sintesi messa da parte: {motivo}. Decidi tu se tenerla."))
-    da_verificare.append(f"Frase della sintesi messa da parte: «{frase}» ({motivo}).")
 
 
 # ── pipeline ───────────────────────────────────────────────────────────
@@ -212,7 +179,8 @@ def analizza_riunione(audio_o_trascrizione: Ingresso, data_riunione: Union[str, 
 
     # 5. bozze (email dei task + solleciti) e semaforo
     passo(PASSI[4])
-    da_scrivere = contenuti.task_da_scrivere(modifiche, task_prima, _email_gia_partite())
+    # email già partite: le legge contenuti dai verbali approvati (anche con la voce vecchia)
+    da_scrivere = contenuti.task_da_scrivere(modifiche, task_prima, contenuti.email_task_inviate())
     bozze, avvisi_bozze = contenuti.bozze_task(da_scrivere, progetto, rubrica,
                                                archivio.leggi_clienti_vip(), chiedi=chiedi)
     da_verificare.extend(avvisi_bozze)
@@ -244,14 +212,17 @@ def analizza_riunione(audio_o_trascrizione: Ingresso, data_riunione: Union[str, 
     fine(PASSI[5])
 
     # 7. controllo della sintesi: le frasi non controllabili si mettono da parte, con il motivo
+    #    (stesse regole e stessa funzione di revisione.riscrivi_sintesi)
     passo(PASSI[6])
-    for voce in messe:
-        _metti_da_parte(modifiche, da_verificare, voce.get("frase", ""), voce.get("motivo", ""))
-    sintesi_ok, tolte = validatore.controlla_sintesi(sintesi, verbale, rubrica)
     riferimento = verbale.model_copy(update={"sintesi": ""})
-    for frase in tolte:
-        _metti_da_parte(modifiche, da_verificare, frase,
-                        validatore.motivo_frase(frase, riferimento, rubrica))
+    sintesi_ok, tolte = validatore.controlla_sintesi(sintesi, riferimento, rubrica,
+                                                     nome_evento=progetto.nome_evento)
+    nuove = [(str(m.get("frase", "")), str(m.get("motivo", ""))) for m in messe]
+    nuove += [(f, validatore.motivo_frase(f, riferimento, rubrica, nome_evento=progetto.nome_evento))
+              for f in tolte]
+    modifiche.accantonati, righe_frasi = validatore.voci_frase(modifiche.accantonati, sintesi_ok,
+                                                               nuove)
+    da_verificare.extend(righe_frasi)
     verbale.sintesi = sintesi_ok
     fine(PASSI[6])
 

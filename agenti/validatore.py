@@ -12,7 +12,7 @@ from datetime import date
 from functools import lru_cache
 
 from agenti import formati, riassunto
-from agenti.stato import (NON_IDENTIFICATO, Analisi, Interlocutore, Persona, Segmento,
+from agenti.stato import (NON_IDENTIFICATO, Accantonato, Analisi, Interlocutore, Persona, Segmento,
                           Trascrizione, Verbale)
 
 SOGLIA_CITAZIONE = formati.SOGLIA_CITAZIONE
@@ -470,6 +470,11 @@ def _frasi(testo: str) -> list[list[str]]:
     return [formati.frasi(riga) for riga in (testo or "").splitlines() if riga.strip()]
 
 
+def frasi_della_sintesi(sintesi: str) -> list[str]:
+    """Le frasi della sintesi, divise come le controlla controlla_sintesi."""
+    return [f for riga in _frasi(sintesi) for f in riga]
+
+
 def controlla_sintesi(sintesi: str, verbale: Verbale, rubrica: list[Persona],
                       nome_evento: str = "") -> tuple[str, list[str]]:
     """Tiene le frasi controllabili (date riscritte gg-mm-aaaa) e mette da parte le altre.
@@ -492,3 +497,55 @@ def controlla_sintesi(sintesi: str, verbale: Verbale, rubrica: list[Persona],
 def motivo_frase(frase: str, verbale: Verbale, rubrica: list[Persona], nome_evento: str = "") -> str:
     """Perché una frase della sintesi va messa da parte ("" se va bene)."""
     return _esamina(frase, _Riferimenti(verbale), rubrica, nome_evento)[1]
+
+
+# ── frasi della sintesi messe da parte: voci da decidere ───────────────
+FRASE_DA_PARTE = "Frase della sintesi messa da parte:"
+MOTIVO_FRASE = "non si ritrova nei dati della riunione"
+
+
+def frase_della_voce(voce: Accantonato) -> str:
+    """Il testo della frase di una voce «frase» (nella riga, altrimenti il titolo)."""
+    return str(voce.riga.get("frase", "") if voce.riga else "").strip() or voce.titolo.strip()
+
+
+def _numero(voce: Accantonato) -> int:
+    return int(voce.id[1:]) if voce.id[1:].isdigit() else 0
+
+
+def voci_frase(accantonati: list[Accantonato], sintesi: str, nuove: list[tuple[str, str]]
+               ) -> tuple[list[Accantonato], list[str]]:
+    """Le voci «frase» per le frasi messe da parte (frase, motivo): le usano la pipeline e
+    revisione.riscrivi_sintesi, con le stesse regole. Restituisce (tutte le voci messe da parte:
+    prima le altre, poi le frasi in ordine di id; righe per "Da controllare").
+
+    Il codice non scarta: ogni frase diventa una voce da decidere, con il motivo. Un id non torna
+    mai su una frase diversa: la stessa frase tiene la sua voce, una frase nuova prende un numero
+    dopo tutti quelli usati. Le frasi già tenute da una persona restano (mai tolte in silenzio),
+    salvo che `sintesi` le contenga; le altre voci «frase» di prima non valgono più."""
+    vecchie = [a for a in accantonati if a.tipo == "frase"]
+    per_frase = {frase_della_voce(a): a for a in vecchie}
+    numero = max((_numero(a) for a in accantonati), default=0)
+    voci: list[Accantonato] = []
+    righe: list[str] = []
+    for frase, motivo in nuove:
+        frase = (frase or "").strip()
+        if not frase or any(frase_della_voce(x) == frase for x in voci):
+            continue
+        motivo = (motivo or "").strip().rstrip(".").strip() or MOTIVO_FRASE
+        testo_motivo = f"{FRASE_DA_PARTE} {motivo}. Decidi tu se tenerla."
+        voce = per_frase.pop(frase, None)
+        if voce is not None:
+            voce = voce.model_copy(update={"motivo": testo_motivo})
+        else:
+            numero += 1
+            voce = Accantonato(id=f"A{numero}", tipo="frase", titolo=frase, motivo=testo_motivo,
+                               riga={"frase": frase})
+        voci.append(voce)
+        if voce.decisione == "":
+            righe.append(f"{FRASE_DA_PARTE} «{frase}» ({motivo}).")
+    nella_sintesi = set(frasi_della_sintesi(sintesi))
+    voci += [a for a in per_frase.values()
+             if a.decisione == "tieni" and frase_della_voce(a) not in nella_sintesi]
+    altre = [a for a in accantonati if a.tipo != "frase"]
+    return altre + sorted(voci, key=_numero), righe

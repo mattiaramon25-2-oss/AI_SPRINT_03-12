@@ -1,8 +1,8 @@
 """Contenuti: bozze delle email dei task (scritte dal modello) e inviti personalizzati.
 
 Bozze solo per i task email nuovi o già aperti e citati di nuovo, se la loro email non è ancora
-partita; al massimo 2 per riunione, massimo 120 parole, segnaposto [Nome cliente], firma del
-mittente. Un errore del modello salta la bozza, la riunione prosegue.
+partita; al massimo 2 per riunione, massimo 120 parole, segnaposto [Nome cliente] solo nelle
+email per i clienti VIP, firma del mittente. Un errore del modello salta la bozza, la riunione prosegue.
 La pipeline non invia nulla: prepara bozze che una persona sceglie all'approvazione.
 """
 from __future__ import annotations
@@ -17,16 +17,35 @@ from agenti.stato import BozzaEmail, ClienteVip, Modifiche, Persona, Progetto, R
 MAX_BOZZE = 2
 MAX_PAROLE = 120
 SEGNAPOSTO = "[Nome cliente]"
-_PAROLE_CLIENTI = re.compile(r"\b(?:client[ei]|vip|invit\w*)\b")
+# I clienti VIP tutti insieme: "clienti" o "VIP". "Cliente" al singolare è un cliente preciso e
+# "invito" da solo può essere per la stampa o un relatore: non si allarga a tutti i clienti.
+_PAROLE_CLIENTI = re.compile(r"\b(?:clienti|vip)\b")
+_SALUTO_SEGNAPOSTO = re.compile(r"^\s*(?:gentile|gentili|caro|cara|cari|egregio|spettabile)?\s*"
+                                + re.escape(SEGNAPOSTO) + r"\s*[,:]?\s*", re.IGNORECASE)
+# Voce del verbale salvato con gli id dei task la cui email è partita: l'approvazione scrive solo
+# questa. I verbali vecchi possono avere "email_task_inviate": chi legge accetta tutte e due.
+CHIAVE_EMAIL_PARTITE = "email_partite"
+CHIAVI_EMAIL_PARTITE = (CHIAVE_EMAIL_PARTITE, "email_task_inviate")
 
 
 # ── quali task ricevono una bozza ──────────────────────────────────────
 def email_task_inviate() -> set[str]:
-    """Id dei task la cui email è già partita (voce "email_task_inviate" dei verbali salvati)."""
+    """Id dei task la cui email è già partita, letti dai verbali salvati (sola lettura): voce
+    "email_partite" e, nei verbali vecchi, "email_task_inviate". È l'unico lettore (lo usa la
+    pipeline). Un verbale illeggibile si salta: al massimo si prepara una bozza in più, che una
+    persona vede."""
     inviate: set[str] = set()
     for id_riunione in archivio.elenco_riunioni():
-        verbale = archivio.leggi_verbale(id_riunione) or {}
-        inviate.update(str(i) for i in verbale.get("email_task_inviate") or [])
+        try:
+            verbale = archivio.leggi_verbale(id_riunione) or {}
+        except (OSError, ValueError):
+            continue
+        if not isinstance(verbale, dict):
+            continue
+        for chiave in CHIAVI_EMAIL_PARTITE:
+            valori = verbale.get(chiave)
+            if isinstance(valori, list):
+                inviate.update(str(i) for i in valori)
     return inviate
 
 
@@ -52,8 +71,26 @@ def task_da_scrivere(modifiche: Modifiche, task_esistenti: list[Task],
 
 # ── bozze ──────────────────────────────────────────────────────────────
 def parla_di_clienti(task: Task) -> bool:
-    """Il task riguarda i clienti VIP (clienti, VIP, invito/inviti…)?"""
-    return _PAROLE_CLIENTI.search(normalizza(f"{task.titolo} {task.descrizione}")) is not None
+    """Il task riguarda i clienti VIP ("clienti", "VIP" nel titolo, nella descrizione o nella
+    frase detta)? Un invito ai giornalisti o "il cliente Alfa" non sono tutti i clienti VIP."""
+    testo = normalizza(f"{task.titolo} {task.descrizione} {task.citazione}")
+    return _PAROLE_CLIENTI.search(testo) is not None
+
+
+def senza_segnaposto(testo: str) -> str:
+    """Bozza non per i clienti: il saluto con il segnaposto diventa "Buongiorno,".
+    La usa anche l'approvazione per le email dei compiti a destinatari che non sono clienti."""
+    testo = testo.strip()
+    if SEGNAPOSTO not in testo:
+        return testo
+    nuovo = _SALUTO_SEGNAPOSTO.sub("", testo, count=1)
+    if nuovo != testo:
+        testo = f"Buongiorno,\n\n{nuovo.lstrip()}"
+    return testo.replace(SEGNAPOSTO, "").strip()
+
+
+def oggetto_senza_segnaposto(oggetto: str) -> str:
+    return " ".join(oggetto.replace(SEGNAPOSTO, "").split())
 
 
 def _firma(persona: Persona | None, progetto: Progetto) -> str:
@@ -77,17 +114,21 @@ def _richiesta(task: Task, progetto: Progetto, firma: str, per_clienti: bool) ->
     righe.append(f"Mittente (firma): {firma}")
     if per_clienti:
         righe.append(f"Destinatari: clienti VIP; usa {SEGNAPOSTO} per il nome del destinatario.")
+    else:
+        righe.append(f"Destinatari: non sono i clienti VIP; non usare {SEGNAPOSTO}, "
+                     "apri con «Buongiorno,».")
     righe.append(f"Massimo {MAX_PAROLE} parole.")
     return "\n".join(righe)
 
 
-def _testo_fisso(task: Task, progetto: Progetto, firma: str) -> RispostaEmail:
-    """Bozza senza modello (nodi finti)."""
+def _testo_fisso(task: Task, progetto: Progetto, firma: str, per_clienti: bool = True) -> RispostaEmail:
+    """Bozza senza modello (nodi finti). Il segnaposto solo se è per i clienti VIP."""
     luogo = progetto.luogo.strip()
     dove = f" a {luogo}" if luogo else ""
     titolo = task.titolo.strip()
     cosa = titolo[:1].lower() + titolo[1:]
-    corpo = (f"Gentile {SEGNAPOSTO},\n\n"
+    saluto = f"Gentile {SEGNAPOSTO}," if per_clienti else "Buongiorno,"
+    corpo = (f"{saluto}\n\n"
              f"le scriviamo per {cosa}, in vista di {progetto.nome_evento} del "
              f"{a_video(progetto.data_evento)}{dove}.\n\n"
              f"Restiamo a disposizione per qualsiasi informazione.\n\n"
@@ -96,10 +137,12 @@ def _testo_fisso(task: Task, progetto: Progetto, firma: str) -> RispostaEmail:
 
 
 def _completa(corpo: str, firma: str, nome_firma: str, per_clienti: bool) -> str:
-    """Segnaposto e firma garantiti in codice, se il modello li ha dimenticati."""
+    """Segnaposto (solo per i clienti VIP: altrimenti si toglie) e firma garantiti in codice."""
     corpo = corpo.strip()
     if per_clienti and SEGNAPOSTO not in corpo:
         corpo = f"Gentile {SEGNAPOSTO},\n\n{corpo}"
+    if not per_clienti:
+        corpo = senza_segnaposto(corpo)
     if nome_firma not in corpo:
         corpo = f"{corpo}\n\n{firma}"
     return corpo
@@ -121,15 +164,22 @@ def bozze_task(task_email: list[Task], progetto: Progetto, rubrica: list[Persona
         nome_firma = persona.nome_completo if persona else firma
         per_clienti = parla_di_clienti(task)
         if finti:
-            risposta = _testo_fisso(task, progetto, firma)
+            risposta = _testo_fisso(task, progetto, firma, per_clienti)
         else:
             try:
-                risposta = chiedi(config.leggi_prompt("contenuti"),
+                risposta = chiedi(llm.leggi_prompt("contenuti"),    # file mancante: LLMErrore
                                   _richiesta(task, progetto, firma, per_clienti), RispostaEmail)
             except llm.LLMErrore as errore:
                 avvisi.append(f"Bozza per «{task.titolo}» non preparata: {errore}")
                 continue
+            if not (risposta.corpo or "").strip():
+                avvisi.append(f"Bozza per «{task.titolo}» non preparata: il modello ha risposto "
+                              "senza testo. Scrivila a mano se serve.")
+                continue
         corpo = _completa(risposta.corpo, firma, nome_firma, per_clienti)
+        oggetto = risposta.oggetto.strip() or task.titolo.strip()
+        if not per_clienti:
+            oggetto = oggetto_senza_segnaposto(oggetto) or task.titolo.strip()
         if len(corpo.split()) > MAX_PAROLE:
             avvisi.append(f"La bozza per «{task.titolo}» supera {MAX_PAROLE} parole: "
                           f"accorciala prima di inviarla.")
@@ -137,7 +187,7 @@ def bozze_task(task_email: list[Task], progetto: Progetto, rubrica: list[Persona
             rif_id=task.id,
             tipo="task",
             destinatari=[c.email.strip() for c in clienti if c.email.strip()] if per_clienti else [],
-            oggetto=risposta.oggetto.strip() or task.titolo.strip(),
+            oggetto=oggetto,
             corpo=corpo,
             mittente=(persona.email.strip() or None) if persona else None,
         ))

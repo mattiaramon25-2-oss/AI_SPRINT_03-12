@@ -191,3 +191,95 @@ def test_inviti_saltano_i_clienti_senza_email(clienti):
     inviti = inviti_personalizzati(bozza, clienti)
     assert len(inviti) == 3
     assert all(i.destinatari and i.destinatari[0].strip() for i in inviti)
+
+
+# ── correzioni dopo la verifica ────────────────────────────────────────
+def test_bozza_non_per_i_clienti_senza_segnaposto(rubrica, evento, clienti, modello_finto):
+    # il modello segue il prompt e mette comunque il segnaposto: in codice si toglie
+    finto = modello_finto({"oggetto": "Conferma stampa",
+                           "corpo": "Gentile [Nome cliente],\n\nconfermiamo l'ordine dei cataloghi.\n\n"
+                                    "Marco Bianchi — Logistica"})
+    bozze, _ = bozze_task([_task("T002", "Mandare la conferma al tipografo", assegnatario="P03")],
+                          evento, rubrica, clienti, chiedi=finto)
+    b = bozze[0]
+    assert b.destinatari == []
+    assert "[Nome cliente]" not in b.corpo and "[Nome cliente]" not in b.oggetto
+    assert b.corpo.startswith("Buongiorno,")
+    assert "confermiamo l'ordine dei cataloghi" in b.corpo
+    _, utente, _ = finto.richieste[0]
+    assert "non usare [Nome cliente]" in utente
+
+
+def test_nodi_finti_bozza_non_per_i_clienti_senza_segnaposto(rubrica, evento, clienti, monkeypatch):
+    monkeypatch.setenv("RIUNIONE_NODI_FINTI", "1")
+    bozze, _ = bozze_task([_task("T002", "Mandare la conferma al tipografo", assegnatario="P03")],
+                          evento, rubrica, clienti)
+    assert "[Nome cliente]" not in bozze[0].corpo
+    assert bozze[0].corpo.startswith("Buongiorno,")
+
+
+@pytest.mark.parametrize("titolo, atteso", [
+    ("Inviare email di invito ai clienti VIP", True),
+    ("Invito VIP", True),
+    ("Invitare i giornalisti alla conferenza stampa", False),
+    ("Mandare l'invito al relatore", False),
+    ("Scrivere al cliente Alfa per il preventivo", False),
+    ("Mandare la conferma al tipografo", False),
+])
+def test_parla_di_clienti_solo_per_i_clienti_vip(titolo, atteso):
+    from agenti.contenuti import parla_di_clienti
+    assert parla_di_clienti(_task("T001", titolo)) is atteso
+
+
+def test_parla_di_clienti_guarda_anche_la_frase_detta():
+    from agenti.contenuti import parla_di_clienti
+    t = _task("T001", "Inviare l'email di invito")
+    t.citazione = "Preparo la lista dei clienti VIP e invio l'email di invito"
+    assert parla_di_clienti(t)
+
+
+def test_corpo_vuoto_dal_modello_salta_la_bozza(rubrica, evento, clienti, modello_finto):
+    finto = modello_finto({"oggetto": "", "corpo": "   "})
+    bozze, avvisi = bozze_task([_task("T001", "Invitare i clienti VIP")], evento, rubrica, clienti,
+                               chiedi=finto)
+    assert bozze == []
+    assert len(avvisi) == 1 and "Invitare i clienti VIP" in avvisi[0] and "senza testo" in avvisi[0]
+
+
+def test_email_task_inviate_legge_le_due_voci_e_salta_i_verbali_rovinati(dati):
+    archivio.salva_verbale("R20261203", {"id_riunione": "R20261203", "email_partite": ["T001"],
+                                         "email_task_inviate": ["T001"]})
+    archivio.salva_verbale("R20261210", {"id_riunione": "R20261210", "email_partite": ["T004"]})
+    (archivio.cartella_riunioni() / "R20261211.json").write_text("{rotto", encoding="utf-8")
+    (archivio.cartella_riunioni() / "R20261212.json").write_text("[1, 2]", encoding="utf-8")
+    assert email_task_inviate() == {"T001", "T004"}
+
+
+def test_prompt_mancante_salta_la_bozza_con_frase_leggibile(rubrica, evento, clienti, modello_finto,
+                                                            monkeypatch, tmp_path):
+    from agenti import config
+    monkeypatch.setattr(config, "cartella_prompt", lambda: tmp_path / "nessun_prompt")
+    bozze, avvisi = bozze_task([_task("T001", "Invitare i clienti VIP")], evento, rubrica, clienti,
+                               chiedi=modello_finto(RISPOSTA))
+    assert bozze == []
+    assert len(avvisi) == 1 and "contenuti.md" in avvisi[0]
+
+
+# ── prompt e verbali: una regola sola ──────────────────────────────────
+def test_prompt_segnaposto_solo_per_le_email_ai_clienti():
+    """Il prompt non contraddice la richiesta: il segnaposto solo se l'email è per i clienti."""
+    from agenti import formati
+    from agenti.contenuti import SEGNAPOSTO
+    testo = llm.leggi_prompt("contenuti")
+    righe = [r for r in testo.splitlines() if SEGNAPOSTO in r]
+    assert righe, "il prompt deve spiegare quando usare il segnaposto"
+    assert all("solo" in r and "clienti" in r for r in righe)
+    assert "Buongiorno" in testo
+    assert not formati.contiene_parola(testo, "stand")     # nessun dettaglio della demo
+
+
+def test_una_sola_voce_scritta_per_le_email_partite():
+    """L'approvazione scrive solo "email_partite"; i lettori accettano anche la voce vecchia."""
+    from agenti import contenuti
+    assert contenuti.CHIAVE_EMAIL_PARTITE == "email_partite"
+    assert set(contenuti.CHIAVI_EMAIL_PARTITE) == {"email_partite", "email_task_inviate"}

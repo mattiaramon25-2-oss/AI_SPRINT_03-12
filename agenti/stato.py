@@ -167,6 +167,9 @@ class BozzaEmail(BaseModel):
     oggetto: str = ""
     corpo: str = ""
     mittente: Optional[str] = None   # mittente fisso (email), facoltativo
+    # True quando una persona ha scelto i destinatari al passo ② (revisione, azione
+    # "destinatari_email"): valgono così come sono, anche vuoti (allora l'email non parte)
+    destinatari_scelti: bool = False
 
     @property
     def id_riferimento(self) -> str:

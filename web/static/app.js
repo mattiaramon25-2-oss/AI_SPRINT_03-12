@@ -815,10 +815,14 @@
             !dataValida(t.scadenza_iso) ? el("div", { classe: "manca" }, "! Senza data") : null),
           el("td", null, el("label", { for: "t-critico-" + t.id, classe: "campo" }, critico, "Critico")),
           el("td", null,
+            t.tenuto ? el("span", { classe: "segno grigio" }, "Aggiunto da te") : null,
             t.da_confermare ? el("span", { classe: "segno ambra" }, "Da confermare") : null,
             t.tipo === "email" ? el("span", { classe: "segno blu" }, "Con email") : null),
           el("td", null, el("button", { type: "button", classe: "pericolo piccolo", k: "t-elimina-" + t.id, onclick: function () {
-            if (window.confirm("Eliminare il compito «" + t.titolo + "»? Porta via anche la sua email.")) correggi({ azione: "togli_task", id: t.id });
+            const domanda = t.tenuto
+              ? "Togliere il compito «" + t.titolo + "»? Torna tra le voci da non aggiungere."
+              : "Eliminare il compito «" + t.titolo + "»? Porta via anche la sua email.";
+            if (window.confirm(domanda)) correggi({ azione: "togli_task", id: t.id });
           } }, "Elimina"))));
       });
       sezT.appendChild(el("div", { classe: "scorre" }, el("table", null,
@@ -899,7 +903,7 @@
       s.value = r.azione_id || "";
       s.addEventListener("change", function () { correggi({ azione: "azione_rischio", id: r.id, task_id: s.value }); });
       sezR.appendChild(riga(IMPATTO[r.impatto] || "Rischio nuovo",
-        el("div", null, r.descrizione),
+        el("div", null, r.descrizione, r.tenuto ? el("span", { classe: "segno grigio", style: "margin-left:.5rem" }, "Aggiunto da te") : null),
         el("div", { classe: "campo", style: "margin-top:.4rem" },
           el("span", { classe: "secondario" }, "Azione:"), s,
           r.azione_id ? null : el("span", { classe: "manca" }, "! Nessuna azione"),
@@ -960,16 +964,76 @@
     return pag;
   }
 
+  const MANCA_DESTINATARIO = "Manca il destinatario: scegli a chi mandarla, altrimenti non parte.";
+  const GRUPPI_INDIRIZZI = [["persona", "Persone della rubrica"], ["cliente", "Clienti VIP"], ["fornitore", "Fornitori"]];
+
+  function indirizzi() { return (S.vista && S.vista.indirizzi) || []; }
+
+  function destinatariDi(e) {
+    if (Array.isArray(e.destinatari)) return e.destinatari;
+    return (Array.isArray(e.a) ? e.a : []).map(function (x) { return { email: String(x), nome: String(x) }; });
+  }
+
+  function scritta(d) {
+    return d.nome && d.nome !== d.email ? d.nome + " · " + d.email : d.email;
+  }
+
+  function mittente(e) {
+    if (e.da) return e.da_nome && e.da_nome !== e.da ? e.da_nome + " · " + e.da : e.da;
+    return el("span", { classe: "secondario" }, "Chi approva (lo scegli al passo 3)");
+  }
+
+  // Destinatari di un'email di un compito: elenco con la crocetta per togliere, tendina e «Aggiungi».
+  function sceltaDestinatari(e, i) {
+    const attuali = destinatariDi(e);
+    const indirizziAttuali = attuali.map(function (d) { return d.email; });
+    const giaScelti = new Set(indirizziAttuali.map(function (x) { return String(x).toLowerCase(); }));
+    function manda(elenco) { correggi({ azione: "destinatari_email", chiave: e.chiave, destinatari: elenco }); }
+
+    const elenco = el("ul", { classe: "destinatari", "aria-label": "Destinatari" });
+    attuali.forEach(function (d, j) {
+      elenco.appendChild(el("li", null,
+        el("span", null, scritta(d)),
+        el("button", { type: "button", classe: "crocetta", k: "em-x-" + i + "-" + j, "aria-label": "Togli " + (d.nome || d.email) + " dai destinatari", title: "Togli dai destinatari", onclick: function () {
+          manda(indirizziAttuali.filter(function (x) { return String(x).toLowerCase() !== String(d.email).toLowerCase(); }));
+        } }, "×")));
+    });
+
+    const sel = el("select", { k: "em-sel-" + i, "aria-label": "Destinatario da aggiungere: " + (e.oggetto || "email") },
+      el("option", { value: "" }, "Scegli a chi mandarla"));
+    GRUPPI_INDIRIZZI.forEach(function (g) {
+      const voci = indirizzi().filter(function (x) { return x.tipo === g[0] && !giaScelti.has(String(x.email).toLowerCase()); });
+      if (!voci.length) return;
+      const gruppo = el("optgroup", { label: g[1] });
+      voci.forEach(function (x) { gruppo.appendChild(el("option", { value: x.email }, scritta(x))); });
+      sel.appendChild(gruppo);
+    });
+    const aggiungi = el("button", { type: "button", classe: "piccolo", k: "em-agg-" + i, onclick: function () {
+      if (!sel.value) { avviso("Scegli prima a chi mandarla."); sel.focus(); return; }
+      manda(indirizziAttuali.concat([sel.value]));
+    } }, "Aggiungi");
+
+    return el("div", null,
+      attuali.length ? elenco : null,
+      attuali.length ? null : el("p", { classe: "manca", role: "status" }, "! " + MANCA_DESTINATARIO),
+      el("div", { classe: "campo" }, sel, aggiungi));
+  }
+
   function schedaEmail(e, i) {
-    const a = Array.isArray(e.a) ? e.a.join(", ") : String(e.a || "");
     const bottone = e.tolta
       ? el("button", { type: "button", classe: "piccolo", k: "em-" + i, onclick: function () { correggi({ azione: "rimetti_email", chiave: e.chiave }); } }, "Rimetti")
       : el("button", { type: "button", classe: "piccolo", k: "em-" + i, onclick: function () { correggi({ azione: "togli_email", chiave: e.chiave }); } }, "Togli");
+    const modificabili = e.destinatari_modificabili === true;
+    const destinatari = destinatariDi(e);
+    let a;
+    if (modificabili) a = sceltaDestinatari(e, i);
+    else if (destinatari.length) a = destinatari.map(scritta).join(", ");
+    else a = el("span", { classe: "manca" }, "! Manca il destinatario: non partirà.");
     return el("article", { classe: "email" + (e.tolta ? " tolta" : "") },
       el("div", { classe: "testa-email" },
         el("span", null, el("span", { classe: "segno blu" }, TIPO_EMAIL[e.tipo] || "Email"), e.tolta ? el("span", { classe: "segno grigio" }, "Tolta: non partirà") : null),
         bottone),
-      riga("Da", e.da || ""),
+      riga("Da", mittente(e)),
       riga("A", a),
       riga("Oggetto", el("span", { classe: "oggetto" }, e.oggetto || "")),
       riga("Testo", el("pre", { classe: "testo-lungo" }, e.corpo || "")));

@@ -229,7 +229,8 @@ def scrivi_sintesi(righe: list[str], *, chiedi: Callable | None = None,
     else:
         chiedi = chiedi or llm.chiedi
         utente = "Dati della riunione già estratti:\n" + "\n".join(f"- {r}" for r in righe)
-        testo = chiedi(config.leggi_prompt("riassunto"), utente, RispostaSintesi).sintesi
+        # file del prompt mancante: LLMErrore con una frase leggibile, come gli errori del modello
+        testo = chiedi(llm.leggi_prompt("riassunto"), utente, RispostaSintesi).sintesi
     if messe_da_parte is None:
         return " ".join(testo.split())
 

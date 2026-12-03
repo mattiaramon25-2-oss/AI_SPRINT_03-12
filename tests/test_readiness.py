@@ -376,3 +376,31 @@ def test_ricalcola_legge_archivio_se_non_passato(dati):
     assert r.livello == "A_RISCHIO"
     assert r.motivi == ["Task senza data: Prenotare hotel (Project manager)"]
     assert r.nota == "dai file"
+
+
+# ── correzioni dopo la verifica ────────────────────────────────────────
+def test_nomi_composti_e_apostrofo_tipografico_nascosti():
+    rubrica = RUBRICA + [Persona(id="P06", nome="Anna Maria", cognome="D'Amico", ruolo="Acquisti"),
+                         Persona(id="P07", nome="Paolo", cognome="D’Angelo", ruolo="Stampa")]
+    compiti = [task(id="T001", titolo="Sentire la D’Amico", assegnatario_id=NON_IDENTIFICATO),
+               task(id="T002", titolo="Sentire la D'Angelo", assegnatario_id=NON_IDENTIFICATO),
+               task(id="T003", titolo="Sentire Anna per il catalogo", assegnatario_id=NON_IDENTIFICATO),
+               task(id="T004", titolo="Chiamare Maria D’Amico", assegnatario_id=NON_IDENTIFICATO)]
+    r = calcola_semaforo(compiti, [], [], rubrica, PROGETTO, OGGI_8)
+    testo = " ".join(r.motivi)
+    for parola in ("Amico", "Angelo", "Anna", "Maria"):
+        assert parola not in testo, testo
+    assert "Sentire la …" in testo and "Chiamare …" in testo
+
+
+def test_ricalcola_uguale_al_semaforo_salvato(dati):
+    """Un solo ricalcolo: readiness.ricalcola dà lo stesso semaforo della revisione (quello
+    salvato all'approvazione), anche per un task salvato scaduto e riassegnato al passo ②."""
+    from agenti import revisione
+    scaduto = task(id="T001", titolo="Prenotare hotel", assegnatario_id="P03", scadenza="2026-12-01")
+    archivio.salva_task([scaduto])
+    p = revisione.ricalcola(proposta(nota="n"))
+    p = revisione.correggi(p, {"azione": "riassegna", "id": "T001", "persona_id": "P05"})
+    r = ricalcola(p)
+    assert r == p.semaforo
+    assert r.motivi == ["Task da confermare: Prenotare hotel (Vendite)"]

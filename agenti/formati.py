@@ -230,17 +230,42 @@ def somiglianza_citazione_norm(c: str, t: str, soglia: float = SOGLIA_CITAZIONE)
     m = _lettere_comuni(c, t)
     if 2 * m < soglia * (m + len(c)):
         return 0.0
-    cw, tw = c.split(), t.split()
-    lung = len(cw)
+    lung, tw = len(c.split()), t.split()
+    conta_c: dict[str, int] = {}
+    for ch in c:
+        conta_c[ch] = conta_c.get(ch, 0) + 1
     sm = SequenceMatcher(None, autojunk=False)
     sm.set_seq2(c)
     migliore = 0.0
     for dim in range(max(1, lung - 2), lung + 3):
+        # quick_ratio di ogni tratto calcolato scorrendo: si toglie la parola a sinistra e si
+        # aggiunge quella a destra (lettere in comune con c, contando le ripetizioni)
+        conta_f: dict[str, int] = {}
+        comuni = 0
+
+        def cambia(pezzo: str, verso: int) -> None:
+            nonlocal comuni
+            for ch in pezzo:
+                prima = conta_f.get(ch, 0)
+                conta_f[ch] = prima + verso
+                if verso > 0 and prima < conta_c.get(ch, 0):
+                    comuni += 1
+                elif verso < 0 and prima <= conta_c.get(ch, 0):
+                    comuni -= 1
+
+        primo = " ".join(tw[:dim])
+        cambia(primo, 1)
+        lunghezza = len(primo)
         for i in range(max(1, len(tw) - dim + 1)):
-            sm.set_seq1(" ".join(tw[i:i + dim]))
+            if i:
+                cambia(tw[i - 1] + " ", -1)
+                cambia(" " + tw[i + dim - 1], 1)
+                lunghezza += len(tw[i + dim - 1]) - len(tw[i - 1])
             limite = max(migliore, soglia)
-            if sm.real_quick_ratio() < limite or sm.quick_ratio() < limite:
-                continue
+            totale = lunghezza + len(c)
+            if 2 * min(lunghezza, len(c)) < limite * totale or 2 * comuni < limite * totale:
+                continue        # real_quick_ratio o quick_ratio sotto il limite: ratio lo è di sicuro
+            sm.set_seq1(" ".join(tw[i:i + dim]))
             migliore = max(migliore, sm.ratio())
     return migliore if migliore >= soglia else 0.0
 

@@ -513,3 +513,127 @@ def test_aggiornamento_completato_non_cambia_la_scadenza_e_tocca_la_data():
     nuovi, _ = applica_modifiche(esistenti, [], mod, DATA_RIUNIONE_9)
     assert (nuovi[0].stato, nuovi[0].scadenza) == ("completato", "2026-12-05")
     assert nuovi[0].aggiornato_il == DATA_RIUNIONE_9
+
+
+# ── correzioni dopo la verifica ────────────────────────────────────────
+def _chiude(frase_detta: str, citazione: str, modello_finto):
+    rischi = [rischio("R001", "Ritardo dei campioni")]
+    finto = modello_finto({"aggiornamenti": [], "rischi_risolti": [
+        {"id": "R001", "citazione": citazione}]})
+    mod, _, avvisi = proponi(Analisi(), trascr(frase_detta), [], rischi, RUBRICA, DATA_RIUNIONE,
+                             "R2", chiedi=finto)
+    return mod, avvisi
+
+
+def test_rischio_non_chiuso_con_non_lontano_dalla_parola_di_chiusura(modello_finto):
+    for frase in ("Il fornitore non ci ha ancora confermato le date",
+                  "Non lo abbiamo ancora trovato",
+                  "Il problema non è stato ancora risolto",
+                  "Non credo che sia arrivato"):
+        mod, avvisi = _chiude(frase + ".", frase, modello_finto)
+        assert mod.rischi_risolti == [], frase
+        assert any("chiudilo a mano" in a for a in avvisi), frase
+        _, nuovi_r = applica_modifiche([], [rischio("R001", "Ritardo dei campioni")], mod,
+                                       DATA_RIUNIONE)
+        assert nuovi_r[0].stato == "aperto", frase
+
+
+def test_rischio_non_chiuso_se_la_citazione_toglie_il_non(modello_finto):
+    for detta, citata in (("Il problema dei campioni non è ancora risolto.",
+                           "Il problema dei campioni è risolto"),
+                          ("I campioni non sono arrivati.", "I campioni sono arrivati"),
+                          ("Il fornitore non ha confermato.", "Il fornitore ha confermato"),
+                          ("Il problema dei campioni è ancora irrisolto, il fornitore non risponde.",
+                           "risolto")):
+        mod, avvisi = _chiude(detta, citata, modello_finto)
+        assert mod.rischi_risolti == [], detta
+        assert avvisi, detta
+
+
+def test_rischio_chiuso_se_la_frase_vera_lo_dice(modello_finto):
+    mod, avvisi = _chiude("Il problema dei campioni è risolto. Il palco invece non è pronto.",
+                          "Il problema dei campioni è risolto", modello_finto)
+    assert [r.id for r in mod.rischi_risolti] == ["R001"] and avvisi == []
+    mod, _ = _chiude("Campioni: risolto.", "risolto", modello_finto)
+    assert [r.id for r in mod.rischi_risolti] == ["R001"]
+
+
+def test_simile_a_un_compito_completato_messo_da_parte(modello_finto):
+    esistenti = [task("T001", "Prenotare il furgone", "P03", stato="completato")]
+    analisi = Analisi(task=[te("Prenotare il furgone", "P03", scadenza="2026-12-12",
+                               citazione="prenoto di nuovo il furgone per il ritorno")])
+    mod, _, avvisi = proponi(analisi, trascr("Sono Marco, prenoto di nuovo il furgone per il ritorno."),
+                             esistenti, [], RUBRICA, DATA_RIUNIONE, "R2", chiedi=nessun_modello())
+    assert mod.task_nuovi == [] and mod.task_citati == []
+    assert len(mod.accantonati) == 1
+    voce = mod.accantonati[0]
+    assert voce.tipo == "task" and voce.compito_esistente == "T001" and voce.decisione == ""
+    assert "Prenotare il furgone" in voce.motivo and "completato" in voce.motivo
+    assert voce.riga["scadenza"] == "2026-12-12" and voce.riga["id"] == "T002"
+    assert_senza_codici([voce.motivo])
+    voce.decisione = "tieni"
+    nuovi_t, _ = applica_modifiche(esistenti, [], mod, DATA_RIUNIONE)
+    assert [(t.id, t.stato) for t in nuovi_t] == [("T001", "completato"), ("T002", "aperto")]
+
+
+def test_simile_a_un_compito_aperto_resta_citato(modello_finto):
+    esistenti = [task("T001", "Prenotare il furgone", "P03", stato="in_corso"),
+                 task("T002", "Prenotare il furgone", "P03", stato="completato")]
+    analisi = Analisi(task=[te("Prenotare il furgone", "P03")])
+    mod, _, _ = proponi(analisi, trascr("bla"), esistenti, [], RUBRICA, DATA_RIUNIONE, "R2",
+                        chiedi=modello_finto(VUOTO))
+    assert mod.task_citati == ["T001"] and mod.accantonati == [] and mod.task_nuovi == []
+
+
+def test_frase_breve_dell_aggiornamento_dentro_una_parola_non_toglie_il_task(modello_finto):
+    esistenti = [task("T001", "Prenotare la sala", "P01")]
+    t = trascr("Sala? Ok.", "Sono Marco, chiamo il trasportatore per i bookshop domani.")
+    finto = modello_finto({"aggiornamenti": [
+        {"id": "T001", "stato": "completato", "citazione": "Ok"}], "rischi_risolti": []})
+    analisi = Analisi(task=[te("Chiamare il trasportatore", "P03",
+                               citazione="chiamo il trasportatore per i bookshop domani")])
+    mod, _, avvisi = proponi(analisi, t, esistenti, [], RUBRICA, DATA_RIUNIONE, "R2", chiedi=finto)
+    assert [x.titolo for x in mod.task_nuovi] == ["Chiamare il trasportatore"]
+    assert mod.accantonati == []
+    assert not any("Chiamare il trasportatore" in a for a in avvisi)
+
+
+def test_stessa_frase_dell_aggiornamento_messa_da_parte_non_scartata(modello_finto):
+    esistenti = [task("T001", "Spedire gli inviti", "P02")]
+    t = trascr("Gli inviti sono partiti tutti ieri.")
+    finto = modello_finto({"aggiornamenti": [
+        {"id": "T001", "stato": "completato", "citazione": "Gli inviti sono partiti tutti ieri"},
+    ], "rischi_risolti": []})
+    analisi = Analisi(task=[te("Inviti spediti", "P02",
+                               citazione="Gli inviti sono partiti tutti ieri.")])
+    mod, _, _ = proponi(analisi, t, esistenti, [], RUBRICA, DATA_RIUNIONE, "R2", chiedi=finto)
+    assert mod.task_nuovi == []
+    assert len(mod.accantonati) == 1
+    voce = mod.accantonati[0]
+    assert voce.tipo == "task" and voce.compito_esistente == "T001"
+    assert "Spedire gli inviti" in voce.motivo and voce.riga["titolo"] == "Inviti spediti"
+    assert voce.riga["id"] == "T002"
+
+
+def test_rischio_nuovo_che_dice_non_risolto_non_messo_da_parte(modello_finto):
+    rischi = [rischio("R001", "Ritardo dei campioni")]
+    t = trascr("Campioni: risolto.", "Il problema del palco invece non è risolto.")
+    finto = modello_finto({"aggiornamenti": [], "rischi_risolti": [
+        {"id": "R001", "citazione": "risolto"}]})
+    analisi = Analisi(rischi=[RischioEstratto(descrizione="Palco non pronto", impatto="alto",
+                                              citazione="Il problema del palco invece non è risolto")])
+    mod, analisi_out, _ = proponi(analisi, t, [], rischi, RUBRICA, DATA_RIUNIONE, "R2", chiedi=finto)
+    assert [r.id for r in mod.rischi_risolti] == ["R001"]
+    assert [r.descrizione for r in mod.rischi_nuovi] == ["Palco non pronto"]
+    assert mod.accantonati == []
+    assert [r.descrizione for r in analisi_out.rischi] == ["Palco non pronto"]
+
+
+def test_prompt_mancante_avviso_leggibile(modello_finto, monkeypatch, tmp_path):
+    from agenti import config
+    monkeypatch.setattr(config, "cartella_prompt", lambda: tmp_path / "nessun_prompt")
+    esistenti = [task("T001", "Spedire gli inviti", "P02")]
+    mod, _, avvisi = proponi(Analisi(), trascr("bla"), esistenti, [], RUBRICA, DATA_RIUNIONE, "R2",
+                             chiedi=modello_finto(VUOTO))
+    assert mod.aggiornamenti == []
+    assert any("project_manager.md" in a for a in avvisi)

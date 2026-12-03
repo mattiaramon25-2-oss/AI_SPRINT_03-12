@@ -15,11 +15,10 @@ from typing import Optional
 
 from agenti import (archivio, contenuti, esporta, formati, posta, project_manager, readiness,
                     revisione, riassunto, solleciti)
-from agenti.stato import (BozzaEmail, Modifiche, Persona, Progetto, Proposta, Readiness, Rischio, Task,
-                          Verbale)
+from agenti.stato import (BozzaEmail, ClienteVip, Modifiche, Persona, Progetto, Proposta, Readiness,
+                          Rischio, Task, Verbale)
 
 TIPI_EMAIL_TASK = ("task", "invito")   # email dei compiti: finiscono tra le "email partite"
-CHIAVI_EMAIL_PARTITE = ("email_partite", "email_task_inviate")   # lette da pipeline e contenuti
 
 _lucchetto = threading.Lock()          # una sola approvazione alla volta: niente doppio invio
 
@@ -129,7 +128,7 @@ def _senza_tipo(chiave: str) -> str:
     return testa.split(":", 1)[-1] + sep + coda
 
 
-def _voce(b: BozzaEmail, mittente: str, origine: str, fisso: bool) -> dict:
+def _voce(b: BozzaEmail, mittente: str, fisso: bool, origine: str) -> dict:
     return {"chiave": _chiave(b), "origine": origine, "tipo": b.tipo,
             "rif_id": b.rif_id, "mittente": mittente, "destinatari": list(b.destinatari),
             "oggetto": b.oggetto, "corpo": b.corpo, "fisso": fisso}
@@ -165,6 +164,16 @@ def _mittente_compito(b: BozzaEmail, t: Optional[Task], rubrica: list[Persona],
     return (b.mittente or "").strip() or approvatore
 
 
+def _mittente_e_fisso(b: BozzaEmail, t: Optional[Task], rubrica: list[Persona],
+                      approvatore: str) -> tuple[str, bool]:
+    """(mittente, fisso). Solleciti, stato e verbale: il mittente fisso, se c'è, altrimenti chi
+    approva. Email dei compiti e inviti: mai fisso (vedi _mittente_compito)."""
+    if b.tipo in TIPI_EMAIL_TASK:
+        return _mittente_compito(b, t, rubrica, approvatore), False
+    fisso = (b.mittente or "").strip()
+    return (fisso, True) if fisso else (approvatore, False)
+
+
 def _con_mittente(b: BozzaEmail, mittente: str, rubrica: list[Persona],
                   avvisi: list[str]) -> BozzaEmail:
     """La bozza con il mittente di adesso. Se cambia chi la manda, la firma in fondo al testo
@@ -191,11 +200,30 @@ def _per_i_clienti(b: BozzaEmail, t: Optional[Task], indirizzi_clienti: set[str]
     return t is not None and contenuti.parla_di_clienti(t)
 
 
+def _ai_destinatari_scelti(b: BozzaEmail, clienti: list[ClienteVip], mittente: str, origine: str,
+                           fisso: bool) -> list[dict]:
+    """Destinatari scelti da una persona al passo ②: valgono così come sono. Ai clienti VIP tra
+    loro un invito ciascuno (nome al posto del segnaposto); agli altri indirizzi una sola email,
+    senza segnaposto. Nessun destinatario: l'email resta e non può partire."""
+    per_indirizzo = {c.email.strip().lower(): c for c in clienti if c.email.strip()}
+    scelti = [per_indirizzo[d.strip().lower()] for d in b.destinatari
+              if d.strip().lower() in per_indirizzo]
+    altri = [d for d in b.destinatari if d.strip() and d.strip().lower() not in per_indirizzo]
+    email = [_voce(i, mittente, fisso, origine) for i in contenuti.inviti_personalizzati(b, scelti)]
+    if altri or not scelti:
+        resto = b.model_copy(update={"destinatari": altri,
+                                     "oggetto": contenuti.oggetto_senza_segnaposto(b.oggetto),
+                                     "corpo": contenuti.senza_segnaposto(b.corpo)})
+        email.append(_voce(resto, mittente, fisso, origine))
+    return email
+
+
 def _email_dei_compiti(p: Proposta, mod: Modifiche, mappa: dict[str, str], task: list[Task],
                        rubrica: list[Persona], progetto: Progetto, approvatore: str,
                        avvisi: list[str]) -> list[dict]:
-    """Email dei compiti con il mittente di adesso (inviti VIP: una per cliente) e solleciti
-    rifatti dai rischi corretti, ognuna con la chiave della bozza da cui viene."""
+    """Email dei compiti con il mittente di adesso (inviti VIP: una per cliente; destinatari
+    scelti al passo ②: quelli e basta) e solleciti rifatti dai rischi corretti, ognuna con la
+    chiave della bozza da cui viene."""
     clienti = _leggi(archivio.leggi_clienti_vip, "i clienti VIP")
     indirizzi_clienti = {c.email.strip().lower() for c in clienti if c.email.strip()}
     per_id = {t.id: t for t in task}
@@ -205,21 +233,21 @@ def _email_dei_compiti(p: Proposta, mod: Modifiche, mappa: dict[str, str], task:
             continue
         origine = _chiave(b)
         t = _task_della_bozza(b, mappa, per_id)
-        fisso = b.tipo not in TIPI_EMAIL_TASK and bool(b.mittente)
-        mittente = (b.mittente or "").strip() if fisso else ""
-        mittente = mittente or _mittente_compito(b, t, rubrica, approvatore)
+        mittente, fisso = _mittente_e_fisso(b, t, rubrica, approvatore)
         b = _con_mittente(b, mittente, rubrica, avvisi)
-        if b.tipo == "task" and _per_i_clienti(b, t, indirizzi_clienti):
+        if b.tipo in TIPI_EMAIL_TASK and b.destinatari_scelti:
+            email += _ai_destinatari_scelti(b, clienti, mittente, origine, fisso)
+        elif b.tipo == "task" and _per_i_clienti(b, t, indirizzi_clienti):
             inviti = contenuti.inviti_personalizzati(b, clienti)
             if not inviti:
                 avvisi.append(f"L'email «{b.oggetto}» è per i clienti VIP, ma nessun cliente ha "
                               "un indirizzo email: non partirà.")
-            email += [_voce(i, mittente, origine, fisso) for i in inviti]
+            email += [_voce(i, mittente, fisso, origine) for i in inviti]
         else:
-            email.append(_voce(b, mittente, origine, fisso))
+            email.append(_voce(b, mittente, fisso, origine))
     fornitori = _leggi(archivio.leggi_fornitori, "i fornitori")
     for s in solleciti.solleciti(mod.rischi_nuovi, fornitori, rubrica, progetto):
-        email.append(_voce(s, s.mittente or approvatore, _chiave(s), bool(s.mittente)))
+        email.append(_voce(s, *_mittente_e_fisso(s, None, rubrica, approvatore), origine=_chiave(s)))
     return email
 
 
@@ -258,6 +286,19 @@ def _id_citati(mod: Modifiche, proposta: Proposta) -> set[str]:
     return {i for i in citati if i and i not in nuovi}
 
 
+def _tabella_finale(p: Proposta, task_salvati: list[Task], rischi_salvati: list[Rischio],
+                    approvatore_id: str = ""):
+    """(modifiche con gli id della proposta, modifiche rinumerate, mappa degli id, task, rischi):
+    il piano come verrà salvato, con le correzioni del passo ②."""
+    # id della proposta: servono per riconoscere le email (chiavi stabili) e i loro task
+    mod_proposta = revisione.modifiche_effettive(p, task_salvati, rischi_salvati)
+    mod = mod_proposta.model_copy(deep=True)
+    mappa = _rinumera(mod, task_salvati, rischi_salvati, _id_citati(mod_proposta, p))
+    task, rischi = project_manager.applica_modifiche(task_salvati, rischi_salvati, mod, p.data,
+                                                     approvato_da=approvatore_id)
+    return mod_proposta, mod, mappa, task, rischi
+
+
 def _prepara(proposta: Proposta, approvatore_id: str, nota: Optional[str]) -> _Preparato:
     """Rilegge task e rischi dal disco, rinumera, applica e prepara semaforo, verbale ed email."""
     rubrica = _controlli(proposta, approvatore_id)
@@ -265,12 +306,8 @@ def _prepara(proposta: Proposta, approvatore_id: str, nota: Optional[str]) -> _P
     progetto = _leggi(archivio.leggi_progetto, "l'evento")
     task_salvati = _leggi(archivio.leggi_task, "i compiti (task.csv)")
     rischi_salvati = _leggi(archivio.leggi_rischi, "i rischi (rischi.csv)")
-    # id della proposta: servono per riconoscere le email (chiavi stabili) e i loro task
-    mod_proposta = revisione.modifiche_effettive(p, task_salvati, rischi_salvati)
-    mod = mod_proposta.model_copy(deep=True)
-    mappa = _rinumera(mod, task_salvati, rischi_salvati, _id_citati(mod_proposta, p))
-    task, rischi = project_manager.applica_modifiche(task_salvati, rischi_salvati, mod, p.data,
-                                                     approvato_da=approvatore_id)
+    mod_proposta, mod, mappa, task, rischi = _tabella_finale(p, task_salvati, rischi_salvati,
+                                                             approvatore_id)
     nota_finale = p.semaforo.nota.strip() if p.semaforo is not None else ""
     semaforo = readiness.calcola_semaforo(task, rischi, p.analisi.domande_aperte, rubrica, progetto,
                                           p.data, revisione.citati(mod), nota_finale)
@@ -287,11 +324,29 @@ def _prepara(proposta: Proposta, approvatore_id: str, nota: Optional[str]) -> _P
     uscite = ([stato] if stato is not None else []) + esporta.email_assenti(
         verbale, semaforo, presenti, rubrica, approvatore_id, progetto, p.data)
     for b in uscite:
-        email.append(_voce(b, b.mittente or approvatore, _chiave(b), bool(b.mittente)))
+        email.append(_voce(b, *_mittente_e_fisso(b, None, rubrica, approvatore), origine=_chiave(b)))
     avvisi += _avvisi_email(email, p.email_tolte)
 
     return _Preparato(p, rubrica, progetto, mod, mappa, task, rischi, semaforo, verbale, presenti,
                       email, avvisi, _impronta(p, email, approvatore_id))
+
+
+def mittente_bozza(proposta: Proposta, bozza: BozzaEmail, approvatore_id: Optional[str] = None) -> str:
+    """Il mittente con cui l'approvazione manderà questa bozza (la stessa regola dell'anteprima),
+    per mostrarlo al passo ② senza rifare la regola. Solleciti, stato e verbale: il mittente
+    fisso, altrimenti chi approva. Email dei compiti e inviti: chi ha il task adesso (tabella
+    dopo le correzioni del passo ②), altrimenti chi approva; se il task non c'è più, il mittente
+    della bozza. Chi approva non ancora scelto (None) o fuori rubrica: "" al suo posto.
+    Non scrive e non invia; file illeggibili → ApprovazioneErrore (409)."""
+    rubrica = _leggi(archivio.leggi_rubrica, "la rubrica")
+    approvatore = _email_di(rubrica, approvatore_id) if approvatore_id else ""
+    t = None
+    if bozza.tipo in TIPI_EMAIL_TASK:
+        task_salvati = _leggi(archivio.leggi_task, "i compiti (task.csv)")
+        rischi_salvati = _leggi(archivio.leggi_rischi, "i rischi (rischi.csv)")
+        _, _, mappa, task, _ = _tabella_finale(proposta, task_salvati, rischi_salvati)
+        t = _task_della_bozza(bozza, mappa, {x.id: x for x in task})
+    return _mittente_e_fisso(bozza, t, rubrica, approvatore)[0]
 
 
 def _scelte(email: list[dict], email_tolte: list[str], selezione: Optional[list[str]]) -> set[str]:
@@ -422,7 +477,7 @@ def approva(proposta: Proposta, approvatore_id: str, nota: Optional[str] = None,
             "presenti": presenti,
             "approvato_da": approvatore_id,
             "approvato_il": datetime.now().isoformat(timespec="seconds"),
-            **{chiave: [] for chiave in CHIAVI_EMAIL_PARTITE},
+            contenuti.CHIAVE_EMAIL_PARTITE: [],     # l'unica voce scritta (la legge contenuti)
         }
 
         # 5. CSV e verbale: tutto o niente, prima di qualsiasi invio
@@ -450,8 +505,7 @@ def approva(proposta: Proposta, approvatore_id: str, nota: Optional[str] = None,
 
         # 7. il verbale ricorda i task con l'email partita
         if partite:
-            for chiave in CHIAVI_EMAIL_PARTITE:
-                contenuto[chiave] = list(partite)
+            contenuto[contenuti.CHIAVE_EMAIL_PARTITE] = list(partite)
             try:
                 archivio.salva_verbale(p.id_riunione, contenuto)
             except (OSError, archivio.FileBloccato, archivio.ErroreArchivio):

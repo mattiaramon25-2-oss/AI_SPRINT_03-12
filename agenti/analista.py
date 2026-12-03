@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from agenti import archivio, config, formati, llm
 from agenti.stato import Analisi, Persona, Trascrizione
-from agenti.validatore import chiudi_dubbi, valida
+from agenti.validatore import chiudi_dubbi, con_segmenti, valida
 
-GIORNI_MINIMI = 45  # giorni del calendario dopo la riunione, anche se l'evento è più vicino
+GIORNI_MINIMI = 45   # giorni del calendario dopo la riunione, anche se l'evento è più vicino
+GIORNI_MASSIMI = 366  # mai più di un anno: una data dell'evento sbagliata non gonfia il messaggio
 
 
 def _data_evento_salvata() -> str | None:
@@ -23,11 +24,19 @@ def _data_evento_salvata() -> str | None:
 
 
 def _giorni_calendario(data_riunione: str, data_evento: str | None) -> int:
-    """Dalla riunione fino all'evento compreso (almeno GIORNI_MINIMI)."""
+    """Dalla riunione fino all'evento compreso (almeno GIORNI_MINIMI, al massimo GIORNI_MASSIMI)."""
     inizio, fine = formati.da_iso(data_riunione), formati.da_iso(data_evento)
     if inizio is None or fine is None:
         return GIORNI_MINIMI
-    return max(GIORNI_MINIMI, (fine - inizio).days + 1)
+    return min(GIORNI_MASSIMI, max(GIORNI_MINIMI, (fine - inizio).days + 1))
+
+
+def _avviso_evento_lontano(data_riunione: str, data_evento: str | None) -> list[str]:
+    inizio, fine = formati.da_iso(data_riunione), formati.da_iso(data_evento)
+    if inizio is None or fine is None or (fine - inizio).days + 1 <= GIORNI_MASSIMI:
+        return []
+    return [f"La data dell'evento ({formati.a_video(data_evento)}) è a più di un anno dalla riunione: "
+            f"controlla che sia giusta. Le date dei compiti oltre un anno vanno scritte a mano."]
 
 
 def messaggio_utente(trascrizione: Trascrizione, rubrica: list[Persona], data_riunione: str,
@@ -49,7 +58,7 @@ def messaggio_utente(trascrizione: Trascrizione, rubrica: list[Persona], data_ri
 
 def _messaggio_retry(utente: str, precedente: Analisi, errori: list[str]) -> str:
     elenco = "\n".join(f"- {e}" for e in errori)
-    retry = config.leggi_prompt("analista_retry").replace("{errori}", elenco)
+    retry = llm.leggi_prompt("analista_retry").replace("{errori}", elenco)
     return f"{utente}\nLa tua risposta precedente:\n{precedente.model_dump_json()}\n\n{retry}"
 
 
@@ -66,15 +75,17 @@ def analizza(trascrizione: Trascrizione, rubrica: list[Persona], data_riunione: 
     invitati: id delle persone invitate (servono per gli omonimi).
     data_evento: fin dove arriva il calendario; se manca si legge l'evento salvato.
     """
+    trascrizione = con_segmenti(trascrizione)   # solo testo: un segmento [1], come lo vede il modello
     if config.nodi_finti():
         analisi, _ = valida(_analisi_finta(), trascrizione, rubrica, data_riunione, invitati)
         return chiudi_dubbi(analisi, trascrizione, rubrica, data_riunione)
 
     chiedi = chiedi or llm.chiedi
-    sistema = config.leggi_prompt("analista")
+    sistema = llm.leggi_prompt("analista")      # file mancante: LLMErrore, frase leggibile
     if data_evento is None:
         data_evento = _data_evento_salvata()
     utente = messaggio_utente(trascrizione, rubrica, data_riunione, data_evento)
+    avvisi = _avviso_evento_lontano(data_riunione, data_evento)
 
     grezza = chiedi(sistema, utente, Analisi)  # LLMErrore qui: la pipeline lo mostra
     analisi, errori = valida(grezza, trascrizione, rubrica, data_riunione, invitati)
@@ -85,4 +96,5 @@ def analizza(trascrizione: Trascrizione, rubrica: list[Persona], data_riunione: 
             seconda = None  # si tiene il primo tentativo: i dubbi vanno "Da controllare"
         if seconda is not None:
             analisi, errori = valida(seconda, trascrizione, rubrica, data_riunione, invitati)
-    return chiudi_dubbi(analisi, trascrizione, rubrica, data_riunione)
+    analisi, frasi = chiudi_dubbi(analisi, trascrizione, rubrica, data_riunione)
+    return analisi, avvisi + frasi

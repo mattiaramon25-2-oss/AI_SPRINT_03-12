@@ -9,7 +9,9 @@ from __future__ import annotations
 from datetime import date
 from typing import Optional
 
-from agenti import archivio, esporta, formati, readiness, revisione
+from pydantic import ValidationError
+
+from agenti import approvazione, archivio, esporta, formati, readiness, revisione
 from agenti.stato import (BozzaEmail, Persona, Progetto, Proposta, Readiness, Rischio, Task,
                           Verbale)
 
@@ -106,12 +108,40 @@ def panoramica(oggi: str) -> dict:
 
 
 # ── proposta (passo ②) ─────────────────────────────────────────────────
-def _mittente_bozza(b: BozzaEmail, task_per_id: dict[str, Task], rubrica: list[Persona]) -> str:
-    if b.mittente:
-        return b.mittente
-    t = task_per_id.get(b.rif_id)
-    p = archivio.persona(rubrica, t.assegnatario_id) if t else None
-    return p.email if p else ""
+CHI_APPROVA = "Chi approva"
+
+
+def _anagrafica(funzione) -> list:
+    """Clienti VIP o fornitori; se il file manca o non si legge, nessun indirizzo (la pagina resta)."""
+    try:
+        return list(funzione())
+    except (archivio.ErroreArchivio, OSError, ValueError):
+        return []
+
+
+def _mittente_bozza(p: Proposta, b: BozzaEmail) -> str:
+    """Il mittente che userà l'approvazione (stessa regola, approvazione.mittente_bozza): fisso per
+    solleciti, stato e verbale; per le email dei compiti chi ha il compito adesso, dopo le
+    correzioni del passo ②. "" = partirà da chi approva (non ancora scelto al passo ②)."""
+    try:
+        return (approvazione.mittente_bozza(p, b) or "").strip()
+    except approvazione.ApprovazioneErrore:   # file illeggibile: la pagina resta, senza mittente
+        return ""
+
+
+def _righe_tenute(mod, tipo: str) -> list:
+    """Righe delle voci messe da parte e tenute («Aggiungi lo stesso»): hanno un id stabile e si
+    correggono come le righe nuove (revisione le riconosce dall'id della riga)."""
+    modello = Task if tipo == "task" else Rischio
+    righe = []
+    for a in mod.accantonati:
+        if a.tipo != tipo or a.decisione != "tieni" or not a.riga or not str(a.riga.get("id", "")):
+            continue
+        try:
+            righe.append(modello.model_validate(a.riga))
+        except ValidationError:
+            continue
+    return righe
 
 
 def _sintesi_superata(p: Proposta) -> bool:
@@ -136,9 +166,14 @@ def proposta(p: Proposta) -> dict:
     salvati = archivio.leggi_task()
     rischi_salvati = archivio.leggi_rischi()
     mod = p.modifiche
+    tenuti_task = _righe_tenute(mod, "task")
+    tenuti_rischi = _righe_tenute(mod, "rischio")
+    id_task_tenuti = {t.id for t in tenuti_task}
+    id_rischi_tenuti = {r.id for r in tenuti_rischi}
+    nuovi = [*mod.task_nuovi, *tenuti_task]
     per_id: dict[str, Task] = {t.id: t for t in salvati}
-    per_id.update({t.id: t for t in mod.task_nuovi})
-    nuovi_id = {t.id for t in mod.task_nuovi}
+    per_id.update({t.id: t for t in nuovi})
+    nuovi_id = {t.id for t in nuovi}
 
     compiti_nuovi = [{
         "id": t.id, "titolo": t.titolo, "descrizione": t.descrizione,
@@ -148,7 +183,8 @@ def proposta(p: Proposta) -> dict:
         "scadenza_iso": t.scadenza if formati.e_iso(t.scadenza) else "",
         "scadenza": formati.a_video(t.scadenza) if t.scadenza else "",
         "critico": bool(t.critico), "tipo": t.tipo, "da_confermare": bool(t.da_confermare),
-    } for t in mod.task_nuovi]
+        "tenuto": t.id in id_task_tenuti,
+    } for t in nuovi]
 
     aggiornamenti = {a.id: a.stato for a in mod.aggiornamenti}
     citati_id = list(dict.fromkeys([*mod.task_citati, *aggiornamenti, *mod.riassegnati,
@@ -183,7 +219,8 @@ def proposta(p: Proposta) -> dict:
         "id": r.id, "descrizione": r.descrizione, "impatto": r.impatto,
         "impatto_testo": IMPATTI.get(r.impatto, r.impatto),
         "azione_id": r.azione_id, "azione": _azione(per_id, r.azione_id),
-    } for r in mod.rischi_nuovi]
+        "tenuto": r.id in id_rischi_tenuti,
+    } for r in [*mod.rischi_nuovi, *tenuti_rischi]]
     rischi_per_id: dict[str, Rischio] = {r.id: r for r in rischi_salvati}
     rischi_risolti = [{"id": r.id, "descrizione": rischi_per_id[r.id].descrizione
                        if r.id in rischi_per_id else ""} for r in mod.rischi_risolti]
@@ -200,13 +237,28 @@ def proposta(p: Proposta) -> dict:
     presenti = [{"id": x.id, "nome": x.nome_completo, "reparto": (x.ruolo or "").strip(),
                  "presente": x.id in presenti_id} for x in rubrica]
 
+    # gli stessi indirizzi che revisione accetta per l'azione destinatari_email
+    rubrica_indirizzi = revisione.indirizzi(rubrica, _anagrafica(archivio.leggi_clienti_vip),
+                                            _anagrafica(archivio.leggi_fornitori))
+    nomi_indirizzi = {i["email"].lower(): i["nome"] for i in rubrica_indirizzi}
+
+    def nome_di(indirizzo: str) -> str:
+        return nomi_indirizzi.get(indirizzo.strip().lower(), indirizzo.strip())
+
     tolte = set(p.email_tolte)
     email = []
     for b in p.bozze:
         chiave = revisione.chiave_email(b.rif_id, b.destinatari, b.tipo)
+        da = _mittente_bozza(p, b)
+        destinatari = [d.strip() for d in b.destinatari if d and d.strip()]
         email.append({"chiave": chiave, "tipo": b.tipo,
-                      "da": _mittente_bozza(b, per_id, rubrica), "a": list(b.destinatari),
-                      "oggetto": b.oggetto, "corpo": b.corpo, "tolta": chiave in tolte})
+                      "da": da, "da_nome": nome_di(da) if da else CHI_APPROVA,
+                      "a": destinatari,
+                      "destinatari": [{"email": d, "nome": nome_di(d)} for d in destinatari],
+                      "destinatari_modificabili": b.tipo in revisione.TIPI_DESTINATARI,
+                      "manca_destinatario": not destinatari,
+                      "oggetto": b.oggetto, "corpo": b.corpo,
+                      "tolta": chiave in tolte})
 
     return {
         "id_riunione": p.id_riunione,
@@ -228,6 +280,7 @@ def proposta(p: Proposta) -> dict:
         "nota": p.semaforo.nota if p.semaforo is not None else "",
         "email": email,
         "persone": persone(rubrica),
+        "indirizzi": rubrica_indirizzi,
     }
 
 

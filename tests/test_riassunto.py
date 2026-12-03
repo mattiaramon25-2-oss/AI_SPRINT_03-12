@@ -298,3 +298,10 @@ def test_frase_con_mese_abbreviato_non_si_spezza(modello_finto):
     messe: list[dict] = []
     testo = scrivi_sintesi(["Decisione: Si usa un solo stand"], chiedi=finto, messe_da_parte=messe)
     assert testo == sintesi and messe == []          # tre frasi, non quattro
+
+
+def test_prompt_mancante_errore_leggibile(modello_finto, monkeypatch, tmp_path):
+    from agenti import config
+    monkeypatch.setattr(config, "cartella_prompt", lambda: tmp_path / "nessun_prompt")
+    with pytest.raises(llm.LLMErrore, match="riassunto.md"):
+        scrivi_sintesi(["Decisione: Si usa un solo stand"], chiedi=modello_finto({"sintesi": "x"}))

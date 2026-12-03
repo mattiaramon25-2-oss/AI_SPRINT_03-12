@@ -254,6 +254,14 @@ label { cursor: pointer; }
 .email .riga:last-child { border-bottom: 0; }
 .email.tolta { opacity: .6; }
 .email.tolta .oggetto { text-decoration: line-through; }
+.destinatari { list-style: none; display: flex; flex-wrap: wrap; gap: .35rem; padding: 0; margin: 0 0 .5rem; }
+.destinatari li {
+  display: inline-flex; align-items: center; gap: .35rem; padding: .1rem .2rem .1rem .55rem;
+  border: 1px solid var(--riga); border-radius: 3px; background: var(--fondo2); overflow-wrap: anywhere;
+}
+button.crocetta { border: 0; background: none; font-size: 1.05rem; line-height: 1; padding: .15rem .4rem; color: var(--secondario); }
+button.crocetta:hover { color: var(--rosso); background: none; }
+.email .manca { margin: 0 0 .5rem; }
 
 .presenti { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; padding: .75rem 0; border: 0; margin: 0; }
 .presenti legend { position: absolute; left: -9999px; }

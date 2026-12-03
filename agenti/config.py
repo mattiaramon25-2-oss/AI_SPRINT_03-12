@@ -44,10 +44,6 @@ def cartella_fixtures() -> Path:
     return BASE / "fixtures"
 
 
-def leggi_prompt(nome: str) -> str:
-    return (cartella_prompt() / f"{nome}.md").read_text(encoding="utf-8")
-
-
 def nodi_finti() -> bool:
     return _env("RIUNIONE_NODI_FINTI") == "1"
 

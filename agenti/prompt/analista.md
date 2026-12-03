@@ -24,4 +24,4 @@ Regole:
 10. Una domanda senza responsabile NON è un task: mettila solo in domande_aperte.
 11. Sii breve: motivo massimo 4 parole, descrizione massimo 12 parole, citazione massimo 12 parole.
 12. Se qualcuno dice che un'attività è GIÀ fatta ("ho trovato", "ho confermato") o che un problema è superato, NON è un task né un rischio: mettilo in decisioni.
-13. critico = true se senza quel task l'evento non può svolgersi (stand, campioni, materiali, inviti, catalogo) o se qualcuno lo dice "indispensabile"; altrimenti false.
+13. critico = true se senza quel task l'evento non può svolgersi o se qualcuno lo dice "indispensabile"; altrimenti false.

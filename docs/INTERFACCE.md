@@ -31,7 +31,6 @@ Nomi originali e nomi alternativi della specifica: **valgono entrambi** (sono la
 | `cartella_outbox()` | `Path` (env `RIUNIONE_OUTBOX`, predefinita `<progetto>/outbox`) |
 | `cartella_prompt()` · `cartella_fixtures()` | `Path` di `agenti/prompt` · `fixtures` |
 | `cartella_riunioni()` · `cartella_demo_cache()` | `<dati>/riunioni` · `<dati>/demo_cache` |
-| `leggi_prompt(nome)` | `str`, testo di `agenti/prompt/<nome>.md` |
 | `nodi_finti()` | `bool` (env `RIUNIONE_NODI_FINTI == "1"`) |
 | `llm_motore()` = `motore_llm()` | `"anthropic"` (predefinito) o `"openai"` |
 | `anthropic_modello()` = `modello_anthropic()` | `str` (predefinito `claude-opus-5-5`) |
@@ -44,6 +43,7 @@ Nomi originali e nomi alternativi della specifica: **valgono entrambi** (sono la
 | `carica_env()` | carica `.env` senza sovrascrivere variabili già impostate |
 
 `anthropic_chiave()` e `openai_chiave()` servono solo a `llm.py`: le chiavi non si stampano mai.
+Il testo dei prompt si legge **solo** con `llm.leggi_prompt(nome)` (in `config` non c'è più).
 
 ### `agenti/formati.py`
 | Funzione | Cosa fa |
@@ -88,7 +88,9 @@ Nomi originali e nomi alternativi della specifica: **valgono entrambi** (sono la
 - `Modifiche(task_nuovi: list[Task], aggiornamenti, rischi_nuovi: list[Rischio], rischi_risolti, task_citati: list[id],
   confermati: list[id], riassegnati: dict id→persona, scadenze: dict id→data, accantonati)`.
 - `BozzaEmail(rif_id, tipo: task|invito|sollecito|stato|verbale, destinatari: list[email], oggetto, corpo,
-  mittente: email|None)`; proprietà di sola lettura `id_riferimento` (= `rif_id`) e `mittente_fisso` (= `mittente`).
+  mittente: email|None, destinatari_scelti: bool = False)`; proprietà di sola lettura `id_riferimento`
+  (= `rif_id`) e `mittente_fisso` (= `mittente`). `destinatari_scelti` = True quando una persona ha scelto
+  i destinatari al passo ② (azione `destinatari_email`): l'approvazione li usa così come sono.
 - `Readiness(livello PRONTO|A_RISCHIO|NON_PRONTO, motivi, nota, punteggio=None)`,
   `Verbale(sintesi, partecipanti, decisioni, task, rischi, domande_aperte)` (righe già pronte da mostrare).
 - `Proposta(id_riunione, data, ora, trascrizione, analisi, modifiche, bozze, semaforo, verbale, da_verificare,
@@ -116,7 +118,9 @@ Nomi originali e nomi alternativi della specifica: **valgono entrambi** (sono la
 
 ### `agenti/llm.py`
 - `chiedi(sistema: str, utente: str, schema: type[S], client=None, max_tokens=16000) -> S`
-- `LLMErrore(Exception)`, `leggi_prompt(nome) -> str`, `crea_client(motore=None)`, tipo `Chiedi`.
+- `LLMErrore(Exception)`, `leggi_prompt(nome) -> str` (testo di `agenti/prompt/<nome>.md`, letto al momento;
+  file mancante → `LLMErrore` con frase leggibile: è l'unica funzione che legge i prompt),
+  `crea_client(motore=None)`, tipo `Chiedi`.
 - Claude: `client.beta.messages.create(..., output_config={"effort", "format": json_schema}, betas=["server-side-fallback-2026-07-01"], fallbacks="default")`,
   niente temperature/seed/thinking; `refusal` → LLMErrore (con categoria), `max_tokens` → un secondo tentativo
   con il doppio dei token, risposta vuota o fuori schema → LLMErrore. OpenAI: `chat.completions.parse(response_format=Schema)`.
@@ -140,12 +144,12 @@ Nomi originali e nomi alternativi della specifica: **valgono entrambi** (sono la
 | A1 | `audio` | `AudioErrore`; `converti(dati: bytes, nome="") -> np.ndarray` (float32, 16 kHz, mono); `converti_parti(parti: list[tuple[bytes, str]]) -> np.ndarray` (limite sul totale); `a_wav(audio) -> bytes`; `durata_s(audio) -> float` |
 | A1 | `trascrittore` | `trascrivi(audio, rubrica, *, modello=None) -> Trascrizione` (nodi finti → fixture); `suggerimento_iniziale(rubrica) -> str` |
 | A2 | `analista` | `analizza(trascrizione, rubrica, data_riunione: str, *, invitati=None, data_evento=None, chiedi=None) -> tuple[Analisi, list[str]]` (analisi validata, "Da controllare"); `messaggio_utente(trascrizione, rubrica, data_riunione, data_evento=None) -> str` |
-| A2 | `validatore` | `valida(analisi, trascrizione, rubrica, data_riunione, invitati=None) -> tuple[Analisi, list[str]]`; `chiudi_dubbi(analisi, trascrizione, rubrica, data_riunione) -> tuple[Analisi, list[str]]` (ex `finalizza`); `controlla_sintesi(sintesi, verbale, rubrica) -> tuple[str, list[str]]`; `correggi_interlocutori`, `applica_impegno`, `controlla`, `motivo_frase` |
+| A2 | `validatore` | `valida(analisi, trascrizione, rubrica, data_riunione, invitati=None) -> tuple[Analisi, list[str]]`; `chiudi_dubbi(analisi, trascrizione, rubrica, data_riunione) -> tuple[Analisi, list[str]]` (ex `finalizza`); `controlla_sintesi(sintesi, verbale, rubrica, nome_evento="") -> tuple[str, list[str]]` (sintesi con le date riscritte, frasi da mettere da parte); `motivo_frase(frase, verbale, rubrica, nome_evento="") -> str` (perché va messa da parte, `""` se va bene); `nome_evento`: le frasi sullo stato che nominano l'evento si riconoscono anche così (pipeline e revisione lo passano sempre); `frasi_della_sintesi(sintesi) -> list[str]`; **`voci_frase(accantonati, sintesi, nuove: list[(frase, motivo)]) -> tuple[list[Accantonato], list[str]]`** (tutte le voci messe da parte, prima le altre e poi le «frase» in ordine di id; righe per "Da controllare"): l'unica funzione che fa le voci «frase», la usano la pipeline e `revisione.riscrivi_sintesi` (la stessa frase tiene il suo id, una frase nuova prende un numero dopo tutti quelli usati, le frasi tenute da una persona restano salvo che la sintesi le contenga); `frase_della_voce(voce) -> str`; `FRASE_DA_PARTE`; `correggi_interlocutori`, `applica_impegno`, `controlla` |
 | A3 | `project_manager` | `proponi(analisi, trascrizione, task_esistenti, rischi_esistenti, rubrica, data_riunione: str, id_riunione: str, *, chiedi=None) -> tuple[Modifiche, Analisi, list[str]]` (modifiche, analisi ripulita, avvisi); `applica_modifiche(task, rischi, modifiche, data_riunione, approvato_da="") -> tuple[list[Task], list[Rischio]]` (ex `applica`) |
-| A4 | `readiness` | `calcola_semaforo(task, rischi, domande, rubrica, progetto, oggi: str, citati: set[str] \| None = None, nota="") -> Readiness` (ex `calcola`; task e rischi già con le modifiche applicate); `ricalcola(proposta, task_salvati=None, rischi_salvati=None, rubrica=None, progetto=None, nota=None) -> Readiness` (argomenti a None letti dall'archivio; `oggi` = data della riunione); `etichetta(livello)`, `simbolo(livello)` |
-| A5 | `contenuti` | `bozze_task(task_email, progetto, rubrica, clienti, *, chiedi=None) -> tuple[list[BozzaEmail], list[str]]` (max 2, errori → avvisi; `destinatari` = clienti VIP solo se `parla_di_clienti(task)`, altrimenti `[]`); `inviti_personalizzati(bozza, clienti) -> list[BozzaEmail]`; `parla_di_clienti(task) -> bool`; `task_da_scrivere(modifiche, task_esistenti, gia_inviate=None)`; `email_task_inviate() -> set[str]` |
+| A4 | `readiness` | `calcola_semaforo(task, rischi, domande, rubrica, progetto, oggi: str, citati: set[str] \| None = None, nota="") -> Readiness` (ex `calcola`; task e rischi già con le modifiche applicate); `ricalcola(proposta, task_salvati=None, rischi_salvati=None, rubrica=None, progetto=None, nota=None) -> Readiness` (argomenti a None letti dall'archivio; `oggi` = data della riunione): **esiste ed è l'unico ricalcolo del semaforo di una proposta**, lo usano la pipeline e `revisione.ricalcola` (modifiche effettive di `revisione.modifiche_effettive`, task citati di `revisione.citati`; le voci messe da parte non decise non contano); l'approvazione applica le stesse regole (`calcola_semaforo` con `revisione.citati`) alla tabella finale rinumerata; `etichetta(livello)`, `simbolo(livello)` |
+| A5 | `contenuti` | `bozze_task(task_email, progetto, rubrica, clienti, *, chiedi=None) -> tuple[list[BozzaEmail], list[str]]` (max 2, errori → avvisi; `destinatari` = clienti VIP solo se `parla_di_clienti(task)`, altrimenti `[]`); `inviti_personalizzati(bozza, clienti) -> list[BozzaEmail]` (un invito per ogni cliente passato con un indirizzo); `parla_di_clienti(task) -> bool`; `task_da_scrivere(modifiche, task_esistenti, gia_inviate=None)`; `email_task_inviate() -> set[str]` (id dei task con l'email partita: **l'unico lettore** dei verbali per questo, lo usa la pipeline; legge `"email_partite"` e, nei verbali vecchi, `"email_task_inviate"`); `CHIAVE_EMAIL_PARTITE = "email_partite"` (l'unica voce che l'approvazione scrive), `CHIAVI_EMAIL_PARTITE` (le voci lette); `senza_segnaposto(corpo)`, `oggetto_senza_segnaposto(oggetto)`. Il segnaposto `[Nome cliente]` solo nelle email per i clienti VIP (prompt e richiesta dicono la stessa cosa) |
 | A5 | `solleciti` | `solleciti(rischi_nuovi, fornitori, rubrica, progetto) -> list[BozzaEmail]` (ex `prepara`) |
-| A5 | `riassunto` | `componi_verbale(task, rischi, analisi, presenti, rubrica, modifiche) -> Verbale`; `novita_per_sintesi(task_prima, rischi_prima, modifiche, rubrica) -> list[str]`; `base_sintesi(verbale, novita) -> list[str]`; `scrivi_sintesi(righe, *, chiedi=None, messe_da_parte=None, nome_evento="") -> str` (LLMErrore si propaga) |
+| A5 | `riassunto` | `componi_verbale(task, rischi, analisi, presenti, rubrica, modifiche) -> Verbale`; `novita_per_sintesi(task_prima, rischi_prima, modifiche, rubrica) -> list[str]`; `base_sintesi(verbale, novita) -> list[str]`; `scrivi_sintesi(righe, *, chiedi=None, messe_da_parte=None, nome_evento="") -> str` (LLMErrore si propaga): con `messe_da_parte` (una lista) le frasi sullo stato dell'evento e quelle oltre i limiti (3 frasi, 60 parole) non entrano e si aggiungono alla lista come `{"frase", "motivo"}`; `nome_evento` serve a riconoscere le frasi sullo stato che nominano l'evento. La pipeline e `revisione.riscrivi_sintesi` passano sempre tutte e due, poi `validatore.controlla_sintesi` e `validatore.voci_frase` |
 | A6 | `posta` | `PostaErrore`; `invia(mittente: str, destinatari: list[str], oggetto: str, corpo: str) -> str` (`"mailpit"` oppure `"outbox"` con `.eml`); `invia_tutte(invii: list[(mittente, destinatari, oggetto, corpo)]) -> {"mailpit": n, "outbox": n, "falliti": [frasi], "esiti": [...]}` (un invio fallito non ferma gli altri) |
 | A6 | `esporta` | `novita_riunione(task_prima, rischi_prima, task_dopo, rischi_dopo, rubrica) -> list[str]`; `email_stato(semaforo, novita, progetto, rubrica, approvatore_id, data_riunione) -> BozzaEmail \| None`; `email_assenti(verbale, semaforo, presenti, rubrica, approvatore_id, progetto, data_riunione) -> list[BozzaEmail]`; `whatsapp(verbale, semaforo, progetto, data_riunione) -> str`; `piano_csv(task, rubrica) -> bytes`; `etichetta(semaforo)` |
 | A6 | `riservatezza` | `pulisci(oggi: str) -> dict` con `eseguita`, `citazioni_svuotate`, `file_cancellati`, `bloccati` (CSV aperti in Excel), `illeggibili` (CSV che non si leggono, per esempio non UTF-8), `non_cancellati`, `messaggio`; mai eccezioni per un CSV bloccato o illeggibile (riprova alla sessione dopo); `reset_sessione()` |
@@ -154,11 +158,41 @@ Nomi originali e nomi alternativi della specifica: **valgono entrambi** (sono la
 
 | Modulo | Firme |
 |---|---|
-| `pipeline` | `esegui(audio_in=None, data_riunione=None, ora="", *, trascrizione=None, presenti=None, invitati=None, calendario_id=None, id_riunione="", avanzamento=None, chiedi=None, trascrittore=None) -> Proposta` (`audio_in`: bytes, elenco di parti `(bytes, nome)`, segnale numpy o `Trascrizione`; None solo con i nodi finti) — trascrittore → analista (con validatore) → project_manager → solleciti + contenuti → semaforo → verbale + sintesi (+ `controlla_sintesi`, frasi messe da parte come voci `tipo="frase"`). Non scrive e non invia. `PASSI` (nomi dei passi per `avanzamento`), `PipelineErrore`, `nuovo_id_riunione(data, ora="")`. |
+| `pipeline` | `esegui(audio_in=None, data_riunione=None, ora="", *, trascrizione=None, presenti=None, invitati=None, calendario_id=None, id_riunione="", avanzamento=None, chiedi=None, trascrittore=None) -> Proposta` (`audio_in`: bytes, elenco di parti `(bytes, nome)`, segnale numpy o `Trascrizione`; None solo con i nodi finti) — trascrittore → analista (con validatore) → project_manager → solleciti + contenuti → semaforo (`readiness.ricalcola`) → verbale + sintesi (+ `controlla_sintesi` e `motivo_frase` con `nome_evento`, frasi messe da parte come voci `tipo="frase"` con `validatore.voci_frase`, come al passo ②). Le email già partite le chiede a `contenuti.email_task_inviate`. Non scrive e non invia. `PASSI` (nomi dei passi per `avanzamento`), `PipelineErrore`, `nuovo_id_riunione(data, ora="")`. |
 | `lavoro` | analisi in un thread, una alla volta: `avvia(parti_audio, data_riunione, ora="", *, chiedi=None, trascrittore=None) -> int` (generazione); `stato() -> {"stato": fermo\|in_corso\|pronta\|errore, "passo", "errore"}`; `proposta() -> Proposta \| None`; `imposta_proposta(p, *, nuova=False)` (revisione; `nuova=True` = risultati salvati); `scarta()`; `occupato() -> bool`; `attendi(timeout=None) -> bool`; `diagnosi() -> str` (tipo e punto dell'ultimo errore imprevisto, per chi sviluppa: **non** si mostra in pagina; lo stesso finisce nel log `agenti.lavoro`). `LavoroOccupato` (= `Occupato`, valgono entrambi) se già in corso o pronta → 409. |
-| `revisione` | correzioni una casella alla volta sulla proposta in memoria: `correggi(proposta, azione: dict) -> Proposta` (`CorrezioneErrore` con frase chiara → 400), con ricalcolo di semaforo e verbale; `ricalcola(proposta) -> Proposta`; `buchi(proposta) -> list[{"id", "campo", "domanda", "titolo"}]` ("Chi?", "Quale giorno?"); `riscrivi_sintesi(proposta, *, chiedi=None) -> Proposta` (una chiamata al modello, solo se premuto; errore del modello → "Da controllare"); `sintesi_superata(proposta) -> bool`; `chiave_email(rif_id, destinatari, tipo="") -> str`. Azioni di `correggi` (campo `"azione"`): `modifica_task` (`id`, `campo`, `valore`), `aggiungi_task`, `togli_task`, `riassegna` (`id`, `persona_id`), `scadenza` (`id`, `valore`), `stato_aggiornamento`, `togli_aggiornamento`, `togli_rischio`, `azione_rischio` (`id`, `task_id`), `decidi` (`id`, `decisione` togli\|tieni), `presenza` (`persona_id`, `presente`), `nota` (`testo`), `togli_email` / `rimetti_email` (`chiave`). |
+| `revisione` | correzioni una casella alla volta sulla proposta in memoria: `correggi(proposta, azione: dict) -> Proposta` (`CorrezioneErrore` con frase chiara → 400), con ricalcolo di semaforo e verbale; `ricalcola(proposta) -> Proposta`; `buchi(proposta) -> list[{"id", "campo", "domanda", "titolo"}]` ("Chi?", "Quale giorno?"); `riscrivi_sintesi(proposta, *, chiedi=None) -> Proposta` (una chiamata al modello, solo se premuto; errore del modello → "Da controllare"); `sintesi_superata(proposta) -> bool`; `chiave_email(rif_id, destinatari, tipo="") -> str`; `indirizzi(rubrica=None, clienti=None, fornitori=None) -> list[{"email", "nome", "tipo": "persona"\|"cliente"\|"fornitore"}]` (gli indirizzi ammessi per `destinatari_email`, con nomi leggibili e mai codici interni; elenchi non passati letti al momento; la vista della proposta li espone come `"indirizzi"`). Azioni di `correggi` (campo `"azione"`): `modifica_task` (`id`, `campo`, `valore`), `aggiungi_task`, `togli_task`, `riassegna` (`id`, `persona_id`), `scadenza` (`id`, `valore`), `stato_aggiornamento`, `togli_aggiornamento`, `togli_rischio`, `azione_rischio` (`id`, `task_id`), `decidi` (`id`, `decisione` togli\|tieni), `presenza` (`persona_id`, `presente`), `nota` (`testo`), `togli_email` / `rimetti_email` (`chiave`), `destinatari_email` (`chiave` attuale dell'email, `destinatari`: elenco di indirizzi; vedi sotto). |
 | `approvazione` | vedi sotto. `ApprovazioneErrore(messaggio, codice)` con `codice` 400 o 409: è l'unica eccezione che esce da `anteprima` e `approva` per errori previsti (anche evento mancante o rovinato, CSV illeggibile o aperto in Excel → 409). |
 | `paracadute` | `salva(proposta) -> Path`; `elenco() -> list[dict]`; `carica(nome=None) -> Proposta`; `ParacaduteErrore`. |
+
+### Destinatari di una bozza (`revisione.correggi`, azione `destinatari_email`)
+
+`POST /api/proposta/correggi {"azione": "destinatari_email", "chiave": <chiave attuale>, "destinatari": [indirizzi]}`
+
+- Solo per le bozze di tipo `task` o `invito`; per `sollecito`, `stato` e `verbale` → `CorrezioneErrore`
+  («Si possono cambiare solo i destinatari delle email dei compiti e degli inviti…»). Chiave che non
+  corrisponde a nessuna bozza → `CorrezioneErrore` («Questa email non c'è più…»). Vale anche la chiave nel
+  formato di prima, senza `tipo:`.
+- Ogni indirizzo deve essere tra quelli di `revisione.indirizzi()` (rubrica, clienti VIP, fornitori),
+  maiuscole a parte; altrimenti `CorrezioneErrore` con l'indirizzo e una frase chiara. `destinatari` non è un
+  elenco di testi → `CorrezioneErrore`. Doppioni e voci vuote non contano; si salva l'indirizzo come è scritto
+  nell'anagrafica. **Lista vuota ammessa**: l'email resta e non partirà (anteprima: "manca il destinatario").
+- La bozza riceve `destinatari_scelti = True`. La chiave cambia (contiene i destinatari): se l'email era tolta
+  (`email_tolte`, con la chiave di prima, con o senza `tipo:`) resta tolta con la chiave nuova.
+- All'anteprima e all'approvazione valgono i destinatari scelti e basta: ai clienti VIP tra loro un invito
+  ciascuno (nome al posto del segnaposto), agli altri indirizzi una sola email del compito senza segnaposto,
+  tutte con `origine` = chiave della bozza. Niente inviti a tutti i clienti dedotti dal compito.
+
+### Mittente di una bozza (per mostrarlo prima dell'anteprima)
+
+```python
+approvazione.mittente_bozza(proposta, bozza, approvatore_id: str | None = None) -> str
+```
+
+La stessa regola che userà l'anteprima (il frontend la usa invece di rifarla): `sollecito`, `stato`,
+`verbale` → il mittente fisso della bozza, altrimenti chi approva; `task` e `invito` → chi ha il task
+**adesso** (tabella dopo le correzioni del passo ②), altrimenti chi approva; se il task non c'è più, il
+mittente della bozza, altrimenti chi approva. Chi approva non ancora scelto (`None`) o fuori rubrica → `""` al
+suo posto ("partirà da chi approva"). Non scrive e non invia; file illeggibili → `ApprovazioneErrore` (409).
 
 ### Approvazione: anteprima e conferma
 
@@ -176,11 +210,12 @@ che non è un testo (per esempio un elenco di chiavi passato con la vecchia firm
   Ogni email: `chiave`, `origine`, `tipo` (task\|invito\|sollecito\|stato\|verbale), `rif_id`, `mittente`,
   `destinatari`, `oggetto`, `corpo`, `fisso` (mittente fisso: solleciti, stato, verbale; mai le bozze dei
   compiti), `scelta` (bool). Le email si vedono tutte; `scelta` dice quali partirebbero.
-- **Mittente**: fisso se presente, altrimenti chi ha il task **adesso** (tabella dopo le correzioni del
-  passo ②), altrimenti chi approva. Cambiato il responsabile, la firma in fondo al testo segue; se il nome
+- **Mittente**: quello di `mittente_bozza` (fisso per solleciti, stato e verbale; per i compiti chi ha il
+  task **adesso**, tabella dopo le correzioni del passo ②; altrimenti chi approva). Cambiato il responsabile, la firma in fondo al testo segue; se il nome
   di prima resta nel testo c'è un avviso.
 - **Inviti VIP**: una bozza di compito diventa un invito per cliente solo se è per i clienti (destinatari tra
-  i clienti VIP, oppure `contenuti.parla_di_clienti` sul task); il segnaposto da solo non basta.
+  i clienti VIP, oppure `contenuti.parla_di_clienti` sul task); il segnaposto da solo non basta. Con
+  `destinatari_scelti` valgono solo i destinatari scelti (vedi «Destinatari di una bozza»).
 - **Chiave di un'email** = `revisione.chiave_email(rif_id, destinatari, tipo)` = `"tipo:rif_id|dest1,dest2"`
   (indirizzi in minuscolo, in ordine alfabetico). `origine` = chiave della bozza del passo ② da cui viene
   (per un invito: la bozza del compito con tutti i clienti; per le altre: uguale a `chiave`).
@@ -205,5 +240,7 @@ che non è un testo (per esempio un elenco di chiavi passato con la vecchia firm
 
 ### Contenuto del verbale salvato (`data/riunioni/<id>.json`)
 `{"id_riunione", "data", "ora", "approvato_da", "approvato_il", "semaforo": Readiness, "modifiche": Modifiche senza citazioni,
-"verbale": Verbale, "accantonati": voci senza citazioni, "presenti": [id], "email_partite" = "email_task_inviate": [id task],
-"calendario_id"}`.
+"verbale": Verbale, "accantonati": voci senza citazioni, "presenti": [id], "email_partite": [id task],
+"calendario_id"}`. **Una sola voce** per le email dei compiti partite: `"email_partite"`
+(`contenuti.CHIAVE_EMAIL_PARTITE`). I verbali vecchi possono avere `"email_task_inviate"`: chi legge
+(`contenuti.email_task_inviate`) accetta tutte e due.

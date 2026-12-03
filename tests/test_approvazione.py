@@ -171,7 +171,7 @@ def test_approva_scrive_csv_email_verbale(proposta, dati):
     assert verbale["semaforo"]["livello"] == "NON_PRONTO"
     assert verbale["semaforo"]["motivi"]
     assert verbale["email_partite"] == ["T001"]
-    assert verbale["email_task_inviate"] == ["T001"]
+    assert "email_task_inviate" not in verbale              # una sola voce per le email partite
     assert verbale["presenti"] == ["P01", "P02", "P03"]
     assert verbale["modifiche"]["task_nuovi"][0]["id"] == "T001"
     assert esito["piano_csv"].startswith("﻿".encode("utf-8"))
@@ -775,3 +775,96 @@ def test_chiamata_con_la_vecchia_firma_rifiutata_con_frase_chiara(proposta, dati
     with pytest.raises(approvazione.ApprovazioneErrore):
         approvazione.anteprima(proposta, "P01", chiavi)
     assert not archivio.esiste_verbale("r8") and eml(dati) == []
+
+
+# ── destinatari scelti al passo ② e mittente di una bozza ──────────────
+def _destinatari_scelti(p, destinatari):
+    from agenti import revisione
+    b = p.bozze[0]
+    chiave = revisione.chiave_email(b.rif_id, b.destinatari, b.tipo)
+    return revisione.correggi(p, {"azione": "destinatari_email", "chiave": chiave,
+                                  "destinatari": destinatari})
+
+
+def test_anteprima_rispetta_i_destinatari_scelti(proposta, dati):
+    from agenti import approvazione, revisione
+    p = _destinatari_scelti(proposta, ["m.verdi@beta-spa.it", "s.neri@gamma.com"])
+    b = p.bozze[0]
+    ante = approvazione.anteprima(p, "P01")
+    inviti = per_tipo(ante["email"], "invito")
+    assert sorted(e["destinatari"][0] for e in inviti) == ["m.verdi@beta-spa.it", "s.neri@gamma.com"]
+    assert any("Marco Verdi" in e["corpo"] for e in inviti)
+    assert not any("[Nome cliente]" in e["corpo"] for e in inviti)
+    assert all(e["origine"] == revisione.chiave_email(b.rif_id, b.destinatari, b.tipo) for e in inviti)
+    approvazione.approva(p, "P01", None, ante["impronta"])
+    inviati = destinatari_eml(dati)
+    assert "a.rossi@cliente-alfa.it" not in inviati and "m.verdi@beta-spa.it" in inviati
+
+
+def test_destinatari_scelti_vuoti_l_email_non_parte(proposta, dati):
+    """Il compito parla di clienti, ma una persona ha tolto tutti i destinatari: niente inviti."""
+    from agenti import approvazione
+    p = _destinatari_scelti(proposta, [])
+    ante = approvazione.anteprima(p, "P01")
+    assert per_tipo(ante["email"], "invito") == []
+    compito = [e for e in ante["email"] if e["rif_id"] == "T001"]
+    assert len(compito) == 1 and compito[0]["destinatari"] == [] and compito[0]["scelta"] is False
+    assert any("manca il destinatario" in a for a in ante["avvisi"])
+    approvazione.approva(p, "P01", None, ante["impronta"])
+    assert archivio.leggi_verbale("r8")["email_partite"] == []
+
+
+def test_destinatari_scelti_clienti_e_altri_indirizzi(proposta, dati):
+    """Ai clienti scelti un invito ciascuno; agli altri indirizzi una sola email, senza segnaposto."""
+    from agenti import approvazione
+    p = _destinatari_scelti(proposta, ["a.rossi@cliente-alfa.it", "marco.bianchi@esempio.it",
+                                       "campionaria@esempio.it"])
+    ante = approvazione.anteprima(p, "P01")
+    inviti = per_tipo(ante["email"], "invito")
+    assert [e["destinatari"] for e in inviti] == [["a.rossi@cliente-alfa.it"]]
+    assert "Anna Rossi" in inviti[0]["corpo"]
+    altri = [e for e in ante["email"] if e["rif_id"] == "T001" and e["tipo"] == "task"]
+    assert len(altri) == 1
+    assert sorted(altri[0]["destinatari"]) == ["campionaria@esempio.it", "marco.bianchi@esempio.it"]
+    assert "[Nome cliente]" not in altri[0]["corpo"] + altri[0]["oggetto"]
+    assert altri[0]["origine"] == inviti[0]["origine"] and altri[0]["scelta"] is True
+    assert len({e["chiave"] for e in ante["email"]}) == len(ante["email"])
+
+
+def test_destinatari_scelti_tolta_resta_tolta_all_anteprima(proposta, dati):
+    from agenti import approvazione, revisione
+    b = proposta.bozze[0]
+    p = revisione.correggi(proposta, {"azione": "togli_email",
+                                      "chiave": revisione.chiave_email(b.rif_id, b.destinatari, b.tipo)})
+    p = _destinatari_scelti(p, ["m.verdi@beta-spa.it"])
+    ante = approvazione.anteprima(p, "P01")
+    inviti = per_tipo(ante["email"], "invito")
+    assert len(inviti) == 1 and inviti[0]["scelta"] is False
+    assert not any("non corrisponde" in a for a in ante["avvisi"])
+
+
+def test_mittente_bozza_come_all_approvazione(proposta, dati):
+    """Il frontend chiede il mittente all'approvazione invece di rifare la regola."""
+    from agenti import approvazione, revisione
+    from agenti.stato import BozzaEmail
+    assert approvazione.mittente_bozza(proposta, proposta.bozze[0]) == "giulia.ferri@esempio.it"
+    # riassegnato al passo ②: parte da chi ha il task adesso, come nell'anteprima
+    p = revisione.correggi(proposta, {"azione": "riassegna", "id": "T001", "persona_id": "P03"})
+    assert approvazione.mittente_bozza(p, p.bozze[0]) == "marco.bianchi@esempio.it"
+    ante = approvazione.anteprima(p, "P01")
+    for b in p.bozze:
+        origine = revisione.chiave_email(b.rif_id, b.destinatari, b.tipo)
+        derivate = [e for e in ante["email"] if e["origine"] == origine]
+        assert derivate and all(e["mittente"] == approvazione.mittente_bozza(p, b, "P01") for e in derivate)
+    # senza responsabile: chi approva ("" finché non si sa chi approva)
+    q = revisione.correggi(proposta, {"azione": "modifica_task", "id": "T001",
+                                      "campo": "assegnatario_id", "valore": ""})
+    assert approvazione.mittente_bozza(q, q.bozze[0]) == ""
+    assert approvazione.mittente_bozza(q, q.bozze[0], "P01") == "luca.moretti@esempio.it"
+    # fisso per solleciti, stato e verbale; senza mittente fisso, chi approva
+    sollecito = BozzaEmail(rif_id="R001", tipo="sollecito", destinatari=["campionaria@esempio.it"],
+                           mittente="marco.bianchi@esempio.it")
+    assert approvazione.mittente_bozza(q, sollecito, "P01") == "marco.bianchi@esempio.it"
+    stato = BozzaEmail(rif_id="r8", tipo="stato", destinatari=["elena.rinaldi@esempio.it"])
+    assert approvazione.mittente_bozza(q, stato, "P02") == "giulia.ferri@esempio.it"
+    assert approvazione.mittente_bozza(q, stato) == ""

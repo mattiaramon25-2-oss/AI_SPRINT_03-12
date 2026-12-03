@@ -242,6 +242,12 @@ def test_leggi_prompt():
         llm.leggi_prompt("non_esiste")
 
 
+def test_una_sola_leggi_prompt():
+    """Il testo dei prompt si legge in un solo punto (llm.leggi_prompt, errore leggibile)."""
+    from agenti import config
+    assert not hasattr(config, "leggi_prompt")
+
+
 def test_llm_finto_della_conftest(llm_finto):
     llm_finto.risposte.extend([{"sintesi": "da dict"}, BozzaTesto(oggetto="o", corpo="c"),
                                llm.LLMErrore("Modello spento")])

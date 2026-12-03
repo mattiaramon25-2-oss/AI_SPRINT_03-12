@@ -178,7 +178,7 @@ def test_bozza_per_task_email_citato_non_ancora_inviato(dati, monkeypatch):
     # se il verbale di una riunione approvata dice che l'email è partita: niente bozza
     (dati / "riunioni").mkdir()
     (dati / "riunioni" / "R20261113.json").write_text(
-        json.dumps({pipeline.CHIAVE_EMAIL_PARTITE: ["T001"]}), encoding="utf-8")
+        json.dumps({"email_partite": ["T001"]}), encoding="utf-8")
     p2 = pipeline.esegui(None, DATA, chiedi=ModelloPerSchema())
     assert not any(b.rif_id == "T001" for b in p2.bozze)
 
@@ -403,3 +403,43 @@ def test_email_partita_secondo_entrambe_le_voci_del_verbale(dati, monkeypatch):
         p = pipeline.esegui(None, DATA, chiedi=ModelloPerSchema())
         assert "T001" in p.modifiche.task_citati
         assert not any(b.rif_id == "T001" for b in p.bozze), chiave
+
+
+def test_email_partite_lette_da_contenuti_senza_doppione(dati, monkeypatch):
+    """La pipeline chiede a contenuti.email_task_inviate quali email sono partite (un solo lettore)."""
+    from agenti import contenuti
+    monkeypatch.setenv("RIUNIONE_NODI_FINTI", "1")
+    riga = ("T001;Inviare email di invito ai clienti VIP;;P02;2026-12-05;aperto;email;;R1;"
+            "2026-11-13;;;\n")
+    (dati / "task.csv").write_text(TASK_VUOTI + riga, encoding="utf-8-sig")
+    monkeypatch.setattr(contenuti, "email_task_inviate", lambda: {"T001"})
+    p = pipeline.esegui(None, DATA, chiedi=ModelloPerSchema())
+    assert "T001" in p.modifiche.task_citati
+    assert not any(b.rif_id == "T001" for b in p.bozze)
+    assert not hasattr(pipeline, "_email_gia_partite")
+
+
+def test_frasi_messe_da_parte_come_al_passo_due(dati, monkeypatch):
+    """Le voci «frase» si fanno con la stessa funzione della revisione e i controlli della
+    sintesi ricevono il nome dell'evento, come in revisione.riscrivi_sintesi."""
+    from agenti import revisione, validatore
+    chiamate = []
+    controlla_vero, motivo_vero = validatore.controlla_sintesi, validatore.motivo_frase
+
+    def controlla(*a, **k):
+        chiamate.append(("controlla", k.get("nome_evento")))
+        return controlla_vero(*a, **k)
+
+    def motivo(*a, **k):
+        chiamate.append(("motivo", k.get("nome_evento")))
+        return motivo_vero(*a, **k)
+    monkeypatch.setattr(validatore, "controlla_sintesi", controlla)
+    monkeypatch.setattr(validatore, "motivo_frase", motivo)
+    finto = ModelloPerSchema(sintesi="Si sono decisi i compiti. Tutto si chiude il 25 dicembre 2031.")
+    p = pipeline.analizza_riunione(_trascrizione(), DATA, "", "R1", chiedi=finto)
+    assert ("controlla", "Fiera di Milano") in chiamate and ("motivo", "Fiera di Milano") in chiamate
+    frasi = [a for a in p.modifiche.accantonati if a.tipo == "frase"]
+    assert [a.titolo for a in frasi] == ["Tutto si chiude il 25 dicembre 2031."]
+    assert all(a.riga == {"frase": a.titolo} and a.motivo for a in frasi)
+    assert "2031" not in p.verbale.sintesi
+    assert not hasattr(pipeline, "_metti_da_parte") and not hasattr(revisione, "_voci_frase")

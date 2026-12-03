@@ -27,25 +27,39 @@ def simbolo(livello: str) -> str:
 
 
 # ── aiuti ──────────────────────────────────────────────────────────────
+_APOSTROFI = "'’‘ʼ`"
+_UN_APOSTROFO = rf"[{_APOSTROFI}]\s*"
+_PARTE_MINIMA = 3   # di un nome composto ("Anna Maria") si nasconde anche ogni parola di 3+ lettere
+
+
+def _schema(pezzo: str) -> re.Pattern:
+    """Il nome come parole intere; l'apostrofo vale in tutte le sue forme (D'Amico = D’Amico)."""
+    parole = [_UN_APOSTROFO.join(map(re.escape, re.split(f"[{_APOSTROFI}]", p))) for p in pezzo.split()]
+    return re.compile(r"(?<!\w)" + r"\s+".join(parole) + r"(?!\w)", re.IGNORECASE)
+
+
 def _schemi_nomi(rubrica: list[Persona]) -> list[re.Pattern]:
-    """Prima nome+cognome insieme (un solo "…"), poi nomi e cognomi da soli; i più lunghi prima."""
+    """Prima nome+cognome insieme (un solo "…"), poi nomi e cognomi da soli, poi le parole dei nomi
+    composti; i più lunghi prima."""
     pezzi: set[str] = set()
     for p in rubrica:
         nome, cognome = (p.nome or "").strip(), (p.cognome or "").strip()
         if nome and cognome:
             pezzi.add(f"{nome} {cognome}")
             pezzi.add(f"{cognome} {nome}")
-        pezzi.update(x for x in (nome, cognome) if x)
+        for x in (nome, cognome):
+            if x:
+                pezzi.add(x)
+                pezzi.update(w for w in x.split() if len(w) >= _PARTE_MINIMA)
     ordinati = sorted(pezzi, key=len, reverse=True)
-    return [re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, x.split())) + r"(?!\w)", re.IGNORECASE)
-            for x in ordinati]
+    return [_schema(x) for x in ordinati]
 
 
 def _senza_nomi(testo: str, schemi: list[re.Pattern]) -> str:
     testo = (testo or "").strip()
     for schema in schemi:
         testo = schema.sub("…", testo)
-    return testo
+    return re.sub(r"…(?:\s+…)+", "…", testo)    # "Maria D'Amico" → un solo "…"
 
 
 def _giorni(n: int) -> str:
@@ -145,8 +159,11 @@ def ricalcola(proposta: Proposta, task_salvati: list[Task] | None = None,
     """Semaforo dalla proposta corretta: righe salvate + modifiche corrette, con `oggi` = data
     della riunione. Conserva la nota del semaforo precedente (salvo `nota` passata).
     Le voci messe da parte contano solo con "Aggiungi lo stesso". Non scrive niente.
-    Gli argomenti lasciati a None si leggono dall'archivio al momento della chiamata."""
-    from agenti import archivio                       # letti al momento dell'uso
+    Gli argomenti lasciati a None si leggono dall'archivio al momento della chiamata.
+
+    È l'unico ricalcolo: lo usano la pipeline e revisione.ricalcola, con le stesse modifiche
+    effettive e gli stessi task "citati" (revisione.citati) dell'approvazione."""
+    from agenti import archivio, revisione            # letti al momento dell'uso
     from agenti.project_manager import applica_modifiche
 
     salvati = archivio.leggi_task() if task_salvati is None else list(task_salvati)
@@ -156,13 +173,9 @@ def ricalcola(proposta: Proposta, task_salvati: list[Task] | None = None,
     if nota is None:
         nota = proposta.semaforo.nota if proposta.semaforo else ""
 
-    m = proposta.modifiche
+    m = revisione.modifiche_effettive(proposta, salvati, rischi)
     task_dopo, rischi_dopo = applica_modifiche(salvati, rischi, m, proposta.data)
-
-    # "citati" = task di cui si è parlato in questa riunione (niente "promessa senza notizie")
-    gia_salvati = {t.id for t in salvati}
-    citati = set(m.task_citati) | {a.id for a in m.aggiornamenti} | set(m.confermati)
-    citati |= {t.id for t in task_dopo if t.id not in gia_salvati}      # nati in questa riunione
-
+    # "citati" = task di cui si è parlato o che si sono toccati in questa riunione
+    # (niente "promessa senza notizie"): la stessa regola dell'approvazione
     return calcola_semaforo(task_dopo, rischi_dopo, list(proposta.analisi.domande_aperte),
-                            rubrica, progetto, proposta.data, citati=citati, nota=nota)
+                            rubrica, progetto, proposta.data, citati=revisione.citati(m), nota=nota)

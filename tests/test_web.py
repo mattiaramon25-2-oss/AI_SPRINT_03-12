@@ -287,6 +287,187 @@ def test_voce_messa_da_parte_va_decisa_prima_dell_anteprima(web):
     assert codice == 200 and r["impronta"], r
 
 
+def correggi_api(base: str, azione: dict):
+    return chiama(base, "POST", "/api/proposta/correggi", azione)
+
+
+def email_compito(vista: dict) -> dict:
+    """L'email del compito preparata dai nodi finti (compito con email, per i clienti VIP)."""
+    return next(e for e in vista["email"] if e["tipo"] in ("task", "invito"))
+
+
+def test_mittente_email_compito_segue_chi_ha_il_compito_adesso(web):
+    """Al passo ② il mittente è quello che userà l'approvazione: chi ha il compito dopo le
+    correzioni, altrimenti chi approva (non il mittente salvato all'analisi)."""
+    base, _ = web
+    avvia_e_attendi(base)
+    _, v, _ = chiama(base, "GET", "/api/proposta")
+    em = email_compito(v)
+    assert em["da"] == "giulia.ferri@esempio.it" and em["da_nome"] == "Giulia Ferri"
+    tid = next(t["id"] for t in v["compiti_nuovi"] if t["tipo"] == "email")
+
+    codice, v, _ = correggi_api(base, {"azione": "modifica_task", "id": tid,
+                                       "campo": "assegnatario_id", "valore": "P03"})
+    assert codice == 200, v
+    em = email_compito(v)
+    assert em["da"] == "marco.bianchi@esempio.it" and em["da_nome"] == "Marco Bianchi"
+    codice, ant, _ = chiama(base, "GET", "/api/approva/anteprima?approvatore=P01")
+    assert codice == 200, ant
+    dei_compiti = [e for e in ant["email"] if e["tipo"] in ("task", "invito")]
+    assert dei_compiti and all(e["da"] == "marco.bianchi@esempio.it" for e in dei_compiti)
+
+    # nessun responsabile: parte da chi approva (scelto al passo ③)
+    codice, v, _ = correggi_api(base, {"azione": "modifica_task", "id": tid,
+                                       "campo": "assegnatario_id", "valore": ""})
+    assert codice == 200, v
+    em = email_compito(v)
+    assert em["da"] == "" and em["da_nome"] == "Chi approva"
+    codice, ant, _ = chiama(base, "GET", "/api/approva/anteprima?approvatore=P04")
+    assert codice == 200, ant
+    dei_compiti = [e for e in ant["email"] if e["tipo"] in ("task", "invito")]
+    assert dei_compiti and all(e["da"] == "elena.rinaldi@esempio.it" for e in dei_compiti)
+    # il mittente fisso del sollecito non cambia
+    sollecito = next(e for e in v["email"] if e["tipo"] == "sollecito")
+    assert sollecito["da"] == "marco.bianchi@esempio.it" and sollecito["da_nome"] == "Marco Bianchi"
+
+
+def test_voci_tenute_nei_compiti_e_rischi_nuovi_si_correggono(web):
+    """Le voci messe da parte e tenute («Aggiungi lo stesso») compaiono tra i compiti e i rischi
+    nuovi con un id stabile e si correggono come le altre righe."""
+    from agenti.stato import Accantonato, Rischio, Task
+    base, _ = web
+    avvia_e_attendi(base)
+    p = lavoro.proposta().model_copy(deep=True)
+    riga_t = Task(id="", titolo="Ordinare i badge", assegnatario_id="P05",
+                  riunione_origine=p.id_riunione).model_dump()
+    riga_r = Rischio(id="", descrizione="Badge in ritardo", impatto="alto",
+                     riunione_origine=p.id_riunione).model_dump()
+    p.modifiche.accantonati += [
+        Accantonato(id="A1", tipo="task", titolo="Ordinare i badge",
+                    motivo="Somiglia a un compito già aperto.", riga=riga_t),
+        Accantonato(id="A2", tipo="rischio", titolo="Badge in ritardo",
+                    motivo="Sembra un problema già superato.", riga=riga_r)]
+    lavoro.imposta_proposta(p)
+    _, v, _ = chiama(base, "GET", "/api/proposta")
+    assert all(t["titolo"] != "Ordinare i badge" for t in v["compiti_nuovi"])    # non ancora decisa
+    assert all(r["descrizione"] != "Badge in ritardo" for r in v["rischi_nuovi"])
+
+    for aid in ("A1", "A2"):
+        codice, v, _ = correggi_api(base, {"azione": "decidi", "id": aid, "decisione": "tieni"})
+        assert codice == 200, v
+    tenuto = next(t for t in v["compiti_nuovi"] if t["titolo"] == "Ordinare i badge")
+    assert tenuto["id"] and tenuto["tenuto"] is True
+    assert tenuto["responsabile"] == "Stefano Greco" and tenuto["reparto"] == "Vendite"
+    tid = tenuto["id"]
+    assert all(t["tenuto"] is False for t in v["compiti_nuovi"] if t["id"] != tid)
+    rischio = next(r for r in v["rischi_nuovi"] if r["descrizione"] == "Badge in ritardo")
+    assert rischio["id"] and rischio["tenuto"] is True
+    rid = rischio["id"]
+
+    for azione in ({"azione": "modifica_task", "id": tid, "campo": "titolo",
+                    "valore": "Ordinare i badge per lo stand"},
+                   {"azione": "modifica_task", "id": tid, "campo": "assegnatario_id", "valore": "P02"},
+                   {"azione": "modifica_task", "id": tid, "campo": "scadenza", "valore": "2026-12-12"},
+                   {"azione": "modifica_task", "id": tid, "campo": "critico", "valore": True},
+                   {"azione": "azione_rischio", "id": rid, "task_id": tid}):
+        codice, v, _ = correggi_api(base, azione)
+        assert codice == 200, (azione, v)
+    tenuto = next(t for t in v["compiti_nuovi"] if t["id"] == tid)
+    assert tenuto["titolo"] == "Ordinare i badge per lo stand"
+    assert tenuto["responsabile"] == "Giulia Ferri" and tenuto["assegnatario_id"] == "P02"
+    assert tenuto["scadenza"] == "12-12-2026" and tenuto["scadenza_iso"] == "2026-12-12"
+    assert tenuto["critico"] is True
+    rischio = next(r for r in v["rischi_nuovi"] if r["id"] == rid)
+    assert rischio["azione_id"] == tid and rischio["azione"] == "Ordinare i badge per lo stand"
+    assert senza_codici(v) == [], senza_codici(v)
+
+    # togli: la voce torna «non aggiungere» e il rischio perde l'azione
+    codice, v, _ = correggi_api(base, {"azione": "togli_task", "id": tid})
+    assert codice == 200, v
+    assert all(t["id"] != tid for t in v["compiti_nuovi"])
+    assert next(a for a in v["accantonati"] if a["id"] == "A1")["decisione"] == "togli"
+    rischio = next(r for r in v["rischi_nuovi"] if r["id"] == rid)
+    assert rischio["azione_id"] == "" and rischio["azione"] == ""
+    codice, v, _ = correggi_api(base, {"azione": "togli_rischio", "id": rid})
+    assert codice == 200, v
+    assert all(r["id"] != rid for r in v["rischi_nuovi"])
+
+
+def test_indirizzi_per_scegliere_i_destinatari(web):
+    """La vista espone rubrica, clienti VIP e fornitori con nomi leggibili (nessun codice)."""
+    base, _ = web
+    avvia_e_attendi(base)
+    _, v, _ = chiama(base, "GET", "/api/proposta")
+    indirizzi = v["indirizzi"]
+    assert all(set(i) == {"email", "nome", "tipo"} for i in indirizzi)
+    assert {"email": "luca.moretti@esempio.it", "nome": "Luca Moretti", "tipo": "persona"} in indirizzi
+    assert {"email": "a.rossi@cliente-alfa.it", "nome": "Anna Rossi (Alfa Srl)",
+            "tipo": "cliente"} in indirizzi
+    assert {"email": "campionaria@esempio.it", "nome": "Campionaria Srl",
+            "tipo": "fornitore"} in indirizzi
+    assert len(indirizzi) == 5 + 4 + 1
+    assert [i["tipo"] for i in indirizzi] == ["persona"] * 5 + ["cliente"] * 4 + ["fornitore"]
+    em = email_compito(v)
+    assert em["destinatari_modificabili"] is True and em["manca_destinatario"] is False
+    assert {"email": "a.rossi@cliente-alfa.it", "nome": "Anna Rossi (Alfa Srl)"} in em["destinatari"]
+    sollecito = next(e for e in v["email"] if e["tipo"] == "sollecito")
+    assert sollecito["destinatari_modificabili"] is False
+    assert sollecito["destinatari"] == [{"email": "campionaria@esempio.it", "nome": "Campionaria Srl"}]
+    assert senza_codici(v) == [], senza_codici(v)
+
+
+def test_destinatari_email_dalla_pagina(web):
+    """Azione destinatari_email: cambia la chiave, una email tolta resta tolta, lista vuota
+    ammessa (non parte), indirizzi fuori anagrafica e solleciti rifiutati con una frase chiara."""
+    base, _ = web
+    avvia_e_attendi(base)
+    _, v, _ = chiama(base, "GET", "/api/proposta")
+    em = email_compito(v)
+    codice, v, _ = correggi_api(base, {"azione": "togli_email", "chiave": em["chiave"]})
+    assert codice == 200 and email_compito(v)["tolta"] is True
+
+    nuovi = ["giulia.ferri@esempio.it", "a.rossi@cliente-alfa.it"]
+    codice, v, _ = correggi_api(base, {"azione": "destinatari_email", "chiave": em["chiave"],
+                                       "destinatari": nuovi})
+    assert codice == 200, v
+    em2 = email_compito(v)
+    assert sorted(em2["a"]) == sorted(nuovi) and em2["chiave"] != em["chiave"]
+    assert em2["tolta"] is True                                     # resta tolta con la chiave nuova
+    assert {"email": "giulia.ferri@esempio.it", "nome": "Giulia Ferri"} in em2["destinatari"]
+    codice, v, _ = correggi_api(base, {"azione": "rimetti_email", "chiave": em2["chiave"]})
+    assert codice == 200 and email_compito(v)["tolta"] is False
+
+    codice, v, _ = correggi_api(base, {"azione": "destinatari_email", "chiave": em2["chiave"],
+                                       "destinatari": []})
+    assert codice == 200, v
+    em3 = email_compito(v)
+    assert em3["a"] == [] and em3["destinatari"] == [] and em3["manca_destinatario"] is True
+
+    codice, r, _ = correggi_api(base, {"azione": "destinatari_email", "chiave": em3["chiave"],
+                                       "destinatari": ["sconosciuto@altrove.it"]})
+    assert codice == 400 and r["errore"] and not CODICI_INTERNI.search(r["errore"])
+    sollecito = next(e for e in v["email"] if e["tipo"] == "sollecito")
+    codice, r, _ = correggi_api(base, {"azione": "destinatari_email", "chiave": sollecito["chiave"],
+                                       "destinatari": ["giulia.ferri@esempio.it"]})
+    assert codice == 400 and r["errore"] and not CODICI_INTERNI.search(r["errore"])
+    _, v, _ = chiama(base, "GET", "/api/proposta")
+    assert email_compito(v)["a"] == []                              # gli errori non cambiano nulla
+
+
+def test_pagina_sceglie_i_destinatari_senza_html(web):
+    """app.js: scelta dei destinatari con l'azione destinatari_email, frase chiara se manca il
+    destinatario, testi solo con textContent/createElement."""
+    base, _ = web
+    codice, testo, _ = chiama(base, "GET", "/static/app.js")
+    assert codice == 200
+    testo = testo.decode("utf-8")
+    assert "destinatari_email" in testo
+    assert "Manca il destinatario: scegli a chi mandarla, altrimenti non parte" in testo
+    assert "indirizzi" in testo
+    for vietato in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+        assert vietato not in testo, vietato
+
+
 def test_riscrivi_sintesi_con_nodi_finti(web):
     base, _ = web
     avvia_e_attendi(base)
